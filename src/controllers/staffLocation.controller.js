@@ -186,6 +186,11 @@ async function requestLiveLocation(req, res, next) {
       return res.status(400).json({ success: false, message: 'Invalid staff id.' });
     }
 
+    const [[targetUser]] = await pool.query('SELECT role FROM staff_users WHERE id = ? LIMIT 1', [targetId]);
+    if (targetUser && String(targetUser.role || '').toUpperCase() === 'MD') {
+      return res.status(403).json({ success: false, message: 'MD location cannot be requested.' });
+    }
+
     await pool.query(
       `INSERT INTO staff_live_locations (staff_id, locate_requested_at)
        VALUES (?, NOW())
@@ -258,7 +263,7 @@ async function listStaffLocations(req, res, next) {
       FROM staff_users s
       LEFT JOIN staff_live_locations l ON l.staff_id = s.id
       WHERE s.is_active = 1
-        AND UPPER(COALESCE(s.role, '')) NOT IN ('MD', 'ADMIN', 'SUPER_ADMIN')
+        AND UPPER(COALESCE(s.role, '')) <> 'MD'
       ORDER BY (l.updated_at IS NULL) ASC, l.updated_at DESC, s.full_name ASC
     `);
 

@@ -512,6 +512,10 @@ async function getCallLogs(req, res, next) {
       }
     }
 
+    if (staffId !== 'MINE' && mineOnly !== 'true' && mineOnly !== true) {
+      baseWhere.push("UPPER(COALESCE(s.role, '')) <> 'MD'");
+    }
+
     const fUtc = from ? istDayStartUtcSql(from, 0) : null;
     const tUtc = to ? istDayStartUtcSql(to, 1) : null;
 
@@ -523,6 +527,10 @@ async function getCallLogs(req, res, next) {
       baseWhere.push(tUtc ? 'cl.call_timestamp < ?' : 'cl.call_timestamp <= ?');
       baseParams.push(tUtc || `${String(to).trim()} 23:59:59`);
     }
+    if (staffId !== 'MINE' && mineOnly !== 'true' && mineOnly !== true) {
+      rcWhere.push("UPPER(COALESCE(s.role, '')) <> 'MD'");
+    }
+
     if (q && q.trim()) {
       const term = `%${q.trim()}%`;
       baseWhere.push('(cl.phone_number LIKE ? OR cl.contact_name LIKE ? OR cl.staff_name LIKE ? OR s.full_name LIKE ?)');
@@ -575,6 +583,10 @@ async function getCallLogs(req, res, next) {
       rcParams.push(staffId);
     }
 
+    if (staffId !== 'MINE' && mineOnly !== 'true' && mineOnly !== true) {
+      rcWhere.push("UPPER(COALESCE(s.role, '')) <> 'MD'");
+    }
+
     if (q && q.trim()) {
       const term = `%${q.trim()}%`;
       rcWhere.push('(rc.phone_normalized LIKE ? OR s.full_name LIKE ?)');
@@ -594,7 +606,7 @@ async function getCallLogs(req, res, next) {
     const closedExpr = closedConds.join(' AND ');
     rcWhere.push(`(rc.status = 'OPEN' OR (${closedExpr}))`);
 
-    const needRcStaffJoin = Boolean(q && q.trim()) || (!isMD && (isLead || hasManagedTeams) && !(staffId && staffId !== 'ALL'));
+    const needRcStaffJoin = true;
     const [rcRows] = await pool.query(
       `SELECT
          SUM(CASE WHEN rc.status = 'OPEN' THEN 1 ELSE 0 END) AS pending,
@@ -937,8 +949,8 @@ async function getCallLogsEmployeeSummary(req, res, next) {
       params.push(term, term, term, term);
     }
 
+    where.push("UPPER(COALESCE(s.role, '')) <> 'MD'");
     const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
-    const needStaffJoin = Boolean(q);
 
     const [countRows] = await pool.query(
       `SELECT
@@ -955,7 +967,7 @@ async function getCallLogsEmployeeSummary(req, res, next) {
          SUM(CASE WHEN cl.is_added_to_entry = 1 THEN 1 ELSE 0 END) as logged,
          SUM(CASE WHEN cl.is_added_to_entry = 0 THEN 1 ELSE 0 END) as pending
        FROM staff_call_logs cl
-       ${needStaffJoin ? 'LEFT JOIN staff_users s ON cl.staff_id = s.id' : ''}
+       LEFT JOIN staff_users s ON cl.staff_id = s.id
        ${whereSql}
        GROUP BY cl.staff_id`,
       params
@@ -985,6 +997,7 @@ async function getCallLogsEmployeeSummary(req, res, next) {
       rcWhereParams.push(term, term);
     }
 
+    rcWhere.push("UPPER(COALESCE(s.role, '')) <> 'MD'");
     rcSelectParams.push(...closedRangeParams, ...closedRangeParams);
 
     const [cycleRows] = await pool.query(
@@ -994,7 +1007,7 @@ async function getCallLogsEmployeeSummary(req, res, next) {
          SUM(CASE WHEN ${closedExpr} THEN 1 ELSE 0 END) AS successful,
          COALESCE(SUM(CASE WHEN rc.status = 'OPEN' OR (${closedExpr}) THEN rc.attempt_count ELSE 0 END), 0) AS attempts
        FROM reconnect_cycles rc
-       ${needStaffJoin ? 'LEFT JOIN staff_users s ON rc.staff_id = s.id' : ''}
+       LEFT JOIN staff_users s ON rc.staff_id = s.id
        WHERE ${rcWhere.join(' AND ')}
        GROUP BY rc.staff_id`,
       [...rcSelectParams, ...rcWhereParams]
@@ -1020,6 +1033,7 @@ async function getCallLogsEmployeeSummary(req, res, next) {
       `SELECT id, employee_id as employeeId, full_name as name, COALESCE(designation, '') as designation, COALESCE(role, '') as role
        FROM staff_users
        WHERE is_active = 1
+         AND UPPER(COALESCE(role, '')) <> 'MD'
        ORDER BY full_name ASC`
     );
 
@@ -1196,8 +1210,12 @@ async function getReconnectCycles(req, res, next) {
       }
     }
 
+    if (staffId !== 'MINE') {
+      where.push("UPPER(COALESCE(s.role, '')) <> 'MD'");
+    }
+
     const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
-    const needStaffJoin = !isMD && (isLead || hasManagedTeams) && !(staffId && staffId !== 'ALL');
+    const needStaffJoin = true;
 
     const [countRows] = await pool.query(
       `SELECT COUNT(*) AS total
