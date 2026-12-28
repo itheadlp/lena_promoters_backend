@@ -22,6 +22,7 @@ router.get('/files/:id', verifyStaffOrQueryToken, ctrl.getChatFile);
 router.use(verifyStaffToken);
 
 router.get('/people', ctrl.getPeople);
+router.get('/ice', ctrl.getIceServers);
 router.get('/conversations', ctrl.listConversations);
 router.post('/conversations', ctrl.createConversation);
 router.get('/conversations/:id', ctrl.getConversation);

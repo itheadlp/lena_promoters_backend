@@ -11,6 +11,7 @@ const { initializeDatabase } = require('./src/config/db');
 const { initGreetingsScheduler } = require('./src/services/greetings.service');
 const { attachChatWebSocket } = require('./src/services/chatWs.service');
 const { initChatMediaCleanupScheduler } = require('./src/controllers/chat.controller');
+const { initWebPushCron } = require('./src/services/webPush.service');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -82,6 +83,9 @@ const server = app.listen(PORT, async () => {
 
   // Initialize Chat Media 7-Day Auto-Cleanup Scheduler
   initChatMediaCleanupScheduler();
+
+  // Initialize Web Push Timed Notifications Cron (Follow-ups, Site Visits, Tasks)
+  initWebPushCron();
 });
 
 attachChatWebSocket(server);

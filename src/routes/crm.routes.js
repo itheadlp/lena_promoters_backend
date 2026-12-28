@@ -16,6 +16,7 @@ const crmLeave = require('../controllers/crmLeave.controller');
 const crmGatePass = require('../controllers/crmGatePass.controller');
 const crmVisitor = require('../controllers/crmVisitor.controller');
 const crmFollowup = require('../controllers/crmFollowup.controller');
+const crmLedger = require('../controllers/crmLedger.controller');
 const crmCandidate = require('../controllers/crmCandidate.controller');
 const crmEmployeeLead = require('../controllers/crmEmployeeLead.controller');
 const whatsappController = require('../controllers/whatsapp.controller');
@@ -170,11 +171,31 @@ router.delete('/visitors/:id', crmVisitor.deleteVisitor);
 // ==========================================================
 // 16. CRM FOLLOW-UPS (v2.2)
 // ==========================================================
-router.post('/followups', crmFollowup.createFollowup);
-router.get('/followups', crmFollowup.getFollowups);
-router.patch('/followups/:id/complete', crmFollowup.completeFollowup);
-router.patch('/followups/:id/reschedule', crmFollowup.rescheduleFollowup);
-router.patch('/followups/:id/cancel', crmFollowup.cancelFollowup);
+const isLedgerBody = (b) => b && (b.entryKey || b.opportunityKey || b.sourceKey || (b.id && !/^\d+$/.test(String(b.id))));
+const isLedgerId = (id) => id && !/^\d+$/.test(String(id));
+
+router.post('/followups', (req, res, next) =>
+  isLedgerBody(req.body) ? crmLedger.createLedgerFollowup(req, res, next) : crmFollowup.createFollowup(req, res, next)
+);
+router.get('/followups', (req, res, next) =>
+  req.query.ledger === 'true' || req.query.offset !== undefined
+    ? crmLedger.listFollowups(req, res, next)
+    : crmFollowup.getFollowups(req, res, next)
+);
+router.patch('/followups/:id/complete', (req, res, next) =>
+  isLedgerId(req.params.id) ? crmLedger.completeLedgerFollowup(req, res, next) : crmFollowup.completeFollowup(req, res, next)
+);
+router.patch('/followups/:id/reschedule', (req, res, next) =>
+  isLedgerId(req.params.id) ? crmLedger.rescheduleLedgerFollowup(req, res, next) : crmFollowup.rescheduleFollowup(req, res, next)
+);
+router.patch('/followups/:id/cancel', (req, res, next) =>
+  isLedgerId(req.params.id) ? crmLedger.cancelLedgerFollowup(req, res, next) : crmFollowup.cancelFollowup(req, res, next)
+);
+
+router.get('/activities', crmLedger.listActivities);
+router.post('/activities', crmLedger.createActivity);
+router.get('/opportunities', crmLedger.listOpportunities);
+router.patch('/opportunities/:id', crmLedger.upsertOpportunity);
 
 // ==========================================================
 // 17. HR CANDIDATE ENTRIES (Separate from staff work_reports)

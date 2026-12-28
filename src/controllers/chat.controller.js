@@ -2,8 +2,10 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
+const https = require('https');
 const { pool } = require('../config/db');
-const { broadcastToStaffIds } = require('../services/chatWs.service');
+const { broadcastToStaffIds, hasActiveChatConnection } = require('../services/chatWs.service');
+const { sendWebPushToUserIds, buildCrmUrl } = require('../services/webPush.service');
 
 let sharp = null;
 try { sharp = require('sharp'); } catch (_) {}
@@ -906,6 +908,23 @@ async function sendMessage(req, res, next) {
     const [hydrated] = await hydrateMessages([saved]);
     const memberIds = await getConvMemberIds(convId);
     broadcastToStaffIds(memberIds, 'message.new', { conversationId: convId, message: hydrated });
+
+    const offlineMembers = memberIds.filter((mId) => Number(mId) !== callerId && !hasActiveChatConnection(mId));
+    if (offlineMembers.length > 0) {
+      const senderName = hydrated.fromName || req.staff?.fullName || 'New message';
+      const preview = hydrated.text || (hydrated.type === 'image' ? 'Sent a photo' : hydrated.type === 'file' ? 'Sent a file' : hydrated.type === 'location' ? 'Shared a location' : hydrated.type === 'poll' ? 'Created a poll' : 'New message');
+      sendWebPushToUserIds(
+        offlineMembers,
+        ({ role }) => ({
+          title: senderName,
+          body: String(preview).slice(0, 160),
+          tag: `chat-${convId}`,
+          url: buildCrmUrl(role, 'lena_chat'),
+          contact: '',
+        })
+      );
+    }
+
     return res.status(201).json({ success: true, data: hydrated, message: hydrated });
   } catch (err) {
     next(err);
@@ -1400,8 +1419,70 @@ function initChatMediaCleanupScheduler() {
   setInterval(() => { cleanupExpiredChatMedia(); }, 6 * 60 * 60 * 1000);
 }
 
+async function getIceServers(req, res, next) {
+  try {
+    const iceServers = [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' },
+    ];
+
+    const cfKeyId = String(process.env.CLOUDFLARE_TURN_KEY_ID || '').trim();
+    const cfToken = String(process.env.CLOUDFLARE_TURN_API_TOKEN || '').trim();
+    if (cfKeyId && cfToken) {
+      try {
+        const cfIce = await new Promise((resolve) => {
+          const payload = JSON.stringify({ ttl: 3600 });
+          const r = https.request(
+            `https://rtc.live.cloudflare.com/v1/turn/keys/${cfKeyId}/credentials/generate-ice-servers`,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${cfToken}`,
+                'Content-Type': 'application/json',
+                'Content-Length': Buffer.byteLength(payload),
+              },
+            },
+            (resp) => {
+              let data = '';
+              resp.on('data', (c) => { data += c; });
+              resp.on('end', () => {
+                try {
+                  const j = JSON.parse(data);
+                  resolve(Array.isArray(j.iceServers) ? j.iceServers : []);
+                } catch (_) {
+                  resolve([]);
+                }
+              });
+            }
+          );
+          r.on('error', () => resolve([]));
+          r.write(payload);
+          r.end();
+        });
+        if (cfIce.length > 0) {
+          return res.status(200).json({ success: true, iceServers: [...iceServers, ...cfIce] });
+        }
+      } catch (_) {}
+    }
+
+    const staticTurn = String(process.env.TURN_URLS || '').trim();
+    if (staticTurn) {
+      iceServers.push({
+        urls: staticTurn.split(',').map((u) => u.trim()).filter(Boolean),
+        username: process.env.TURN_USERNAME || undefined,
+        credential: process.env.TURN_CREDENTIAL || undefined,
+      });
+    }
+
+    return res.status(200).json({ success: true, iceServers });
+  } catch (err) {
+    next(err);
+  }
+}
+
 module.exports = {
   getPeople,
+  getIceServers,
   listConversations,
   createConversation,
   getConversation,

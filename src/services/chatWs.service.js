@@ -1,7 +1,10 @@
 const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
+const { sendWebPushToUserIds, buildCrmUrl } = require('./webPush.service');
 
 const clientsByStaffId = new Map();
+// Brief buffer for call offer/ice when callee has no active WS (closed CRM wakeup)
+const pendingCallSignals = new Map(); // toUserId -> [{ signal, expiresAt }]
 
 function encodeWsFrame(opcode, dataBuf) {
   const len = dataBuf.length;
@@ -32,6 +35,11 @@ function sendWsJson(socket, obj) {
   } catch (_) {}
 }
 
+function hasActiveChatConnection(staffId) {
+  const set = clientsByStaffId.get(String(staffId));
+  return Boolean(set && set.size > 0);
+}
+
 function addClient(staffId, socket) {
   const key = String(staffId);
   if (!clientsByStaffId.has(key)) clientsByStaffId.set(key, new Set());
@@ -58,6 +66,133 @@ function broadcastToStaffIds(staffIds, event, payload) {
       sendWsJson(sock, msg);
     }
   }
+}
+
+function bufferCallSignal(toId, signal) {
+  const key = String(toId);
+  const now = Date.now();
+  const list = (pendingCallSignals.get(key) || []).filter((x) => x.expiresAt > now);
+  list.push({ signal, expiresAt: now + 45_000 });
+  pendingCallSignals.set(key, list.slice(-20));
+}
+
+function flushBufferedCallSignals(staffId, socket) {
+  const key = String(staffId);
+  const list = pendingCallSignals.get(key);
+  if (!list || list.length === 0) return;
+  pendingCallSignals.delete(key);
+  const now = Date.now();
+  for (const item of list) {
+    if (item.expiresAt > now) {
+      sendWsJson(socket, item.signal);
+    }
+  }
+}
+
+function handleCallSignal(senderSocket, senderId, senderName, msg) {
+  const kind = String(msg.kind || '').trim();
+  const toId = String(msg.to || '').trim();
+  const callId = String(msg.callId || '').trim();
+  if (!kind || !toId || !callId) return;
+
+  const forward = {
+    type: 'call.signal',
+    kind,
+    from: String(senderId),
+    fromName: String(senderName || ''),
+    to: toId,
+    callId,
+    video: Boolean(msg.video),
+    data: msg.data,
+  };
+
+  // Notify caller's other tabs when this tab answers or rejects
+  if (kind === 'answer' || kind === 'end') {
+    const mySet = clientsByStaffId.get(String(senderId));
+    if (mySet) {
+      for (const sock of mySet) {
+        if (sock !== senderSocket) {
+          sendWsJson(sock, {
+            type: 'call.signal',
+            kind: 'taken',
+            callId,
+            from: String(senderId),
+          });
+        }
+      }
+    }
+  }
+
+  const targetSet = clientsByStaffId.get(toId);
+  if (targetSet && targetSet.size > 0) {
+    for (const sock of targetSet) {
+      sendWsJson(sock, forward);
+    }
+    return;
+  }
+
+  // Target has no active chat WS connection
+  if (kind === 'offer') {
+    sendWsJson(senderSocket, {
+      type: 'call.signal',
+      kind: 'end',
+      reason: 'offline',
+      callId,
+      from: toId,
+    });
+    bufferCallSignal(toId, forward);
+    sendWebPushToUserIds(
+      [Number(toId)],
+      ({ role }) => ({
+        title: forward.video ? 'Incoming video call' : 'Incoming voice call',
+        body: `${senderName || 'Colleague'} is calling you`,
+        tag: `call-${callId}`,
+        url: buildCrmUrl(role, 'lena_chat'),
+        contact: '',
+      })
+    );
+  } else if (kind === 'ice') {
+    bufferCallSignal(toId, forward);
+  }
+}
+
+function decodeWsFrames(buffer, onFrame) {
+  let offset = 0;
+  while (offset + 2 <= buffer.length) {
+    const b0 = buffer[offset];
+    const b1 = buffer[offset + 1];
+    const opcode = b0 & 0x0f;
+    const masked = (b1 & 0x80) !== 0;
+    let payloadLen = b1 & 0x7f;
+    let pos = offset + 2;
+
+    if (payloadLen === 126) {
+      if (pos + 2 > buffer.length) break;
+      payloadLen = buffer.readUInt16BE(pos);
+      pos += 2;
+    } else if (payloadLen === 127) {
+      if (pos + 8 > buffer.length) break;
+      payloadLen = Number(buffer.readBigUInt64BE(pos));
+      pos += 8;
+    }
+
+    const maskLen = masked ? 4 : 0;
+    if (pos + maskLen + payloadLen > buffer.length) break;
+
+    let payload = buffer.subarray(pos + maskLen, pos + maskLen + payloadLen);
+    if (masked) {
+      const mask = buffer.subarray(pos, pos + 4);
+      const unmasked = Buffer.alloc(payloadLen);
+      for (let i = 0; i < payloadLen; i++) {
+        unmasked[i] = payload[i] ^ mask[i % 4];
+      }
+      payload = unmasked;
+    }
+
+    onFrame(opcode, payload);
+    offset = pos + maskLen + payloadLen;
+  }
+  return buffer.subarray(offset);
 }
 
 function attachChatWebSocket(httpServer) {
@@ -109,7 +244,10 @@ function attachChatWebSocket(httpServer) {
       );
 
       const staffId = decoded.id;
+      const staffName = decoded.fullName || decoded.name || '';
       addClient(staffId, socket);
+      sendWsJson(socket, { type: 'hello', me: String(staffId) });
+      flushBufferedCallSignals(staffId, socket);
 
       const pingTimer = setInterval(() => {
         if (socket.destroyed || !socket.writable) {
@@ -121,15 +259,24 @@ function attachChatWebSocket(httpServer) {
         } catch (_) {}
       }, 25000);
 
+      let rxBuf = Buffer.alloc(0);
       socket.on('data', (chunk) => {
-        if (chunk.length < 2) return;
-        const opcode = chunk[0] & 0x0f;
-        if (opcode === 0x8) {
-          try { socket.write(encodeWsFrame(0x8, Buffer.alloc(0))); } catch (_) {}
-          socket.end();
-        } else if (opcode === 0x9) {
-          try { socket.write(encodeWsFrame(0xA, Buffer.alloc(0))); } catch (_) {}
-        }
+        rxBuf = Buffer.concat([rxBuf, chunk]);
+        rxBuf = decodeWsFrames(rxBuf, (opcode, payload) => {
+          if (opcode === 0x8) {
+            try { socket.write(encodeWsFrame(0x8, Buffer.alloc(0))); } catch (_) {}
+            socket.end();
+          } else if (opcode === 0x9) {
+            try { socket.write(encodeWsFrame(0xA, payload)); } catch (_) {}
+          } else if (opcode === 0x1) {
+            try {
+              const parsed = JSON.parse(payload.toString('utf8'));
+              if (parsed && parsed.type === 'call.signal') {
+                handleCallSignal(socket, staffId, staffName, parsed);
+              }
+            } catch (_) {}
+          }
+        });
       });
 
       const cleanup = () => {
@@ -147,4 +294,5 @@ function attachChatWebSocket(httpServer) {
 module.exports = {
   attachChatWebSocket,
   broadcastToStaffIds,
+  hasActiveChatConnection,
 };

@@ -113,6 +113,12 @@ async function sendHighPriorityDataPush(fcmToken, dataPayload = {}) {
         priority: 'HIGH',
         ttl: '60s',
       },
+      webpush: {
+        headers: {
+          Urgency: 'high',
+          TTL: '60',
+        },
+      },
     },
   });
 
@@ -126,7 +132,17 @@ async function sendHighPriorityDataPush(fcmToken, dataPayload = {}) {
   );
 
   const ok = res.status >= 200 && res.status < 300;
-  return { sent: ok, status: res.status, data: res.data };
+  const errDetails = res.data?.error?.details || [];
+  const fcmErrCode =
+    errDetails.find((d) => d.errorCode)?.errorCode ||
+    res.data?.error?.status ||
+    '';
+  const unregistered =
+    res.status === 404 ||
+    fcmErrCode === 'UNREGISTERED' ||
+    String(res.data?.error?.message || '').includes('registration-token-not-registered') ||
+    String(res.data?.error?.message || '').includes('Requested entity was not found');
+  return { sent: ok, status: res.status, data: res.data, unregistered };
 }
 
 module.exports = {

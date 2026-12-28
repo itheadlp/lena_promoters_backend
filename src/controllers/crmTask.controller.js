@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const { pool } = require('../config/db');
+const { sendWebPushToUserIds, buildCrmUrl } = require('../services/webPush.service');
 
 let taskSchemaEnsured = false;
 
@@ -323,6 +324,20 @@ async function createTask(req, res, next) {
       [insertResult.insertId]
     );
 
+    if (employeeId) {
+      sendWebPushToUserIds(
+        [employeeId],
+        ({ role }) => ({
+          title: 'New task assigned',
+          body: String(title || 'Task').slice(0, 160),
+          tag: `task-${insertResult.insertId}`,
+          url: buildCrmUrl(role, 'tasks'),
+          contact: '',
+        }),
+        { eventKey: `task_assigned:${insertResult.insertId}` }
+      );
+    }
+
     return res.status(201).json({
       success: true,
       message: 'Task created successfully.',
@@ -428,6 +443,22 @@ async function createBulkTasks(req, res, next) {
       `${TASK_SELECT_SQL} WHERE tk.id IN (?) ORDER BY tk.id ASC`,
       [insertedIds]
     );
+
+    for (const r of createdRows) {
+      if (r.employee_id) {
+        sendWebPushToUserIds(
+          [r.employee_id],
+          ({ role }) => ({
+            title: 'New task assigned',
+            body: String(r.title || 'Task').slice(0, 160),
+            tag: `task-${r.id}`,
+            url: buildCrmUrl(role, 'tasks'),
+            contact: '',
+          }),
+          { eventKey: `task_assigned:${r.id}` }
+        );
+      }
+    }
 
     return res.status(201).json({
       success: true,
