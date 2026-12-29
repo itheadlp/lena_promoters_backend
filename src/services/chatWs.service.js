@@ -96,6 +96,7 @@ function handleCallSignal(senderSocket, senderId, senderName, msg) {
   if (!kind || !toId || !callId) return;
 
   const forward = {
+    ...msg,
     type: 'call.signal',
     kind,
     from: String(senderId),
@@ -103,7 +104,6 @@ function handleCallSignal(senderSocket, senderId, senderName, msg) {
     to: toId,
     callId,
     video: Boolean(msg.video),
-    data: msg.data,
   };
 
   // Notify caller's other tabs when this tab answers or rejects
