@@ -696,6 +696,7 @@ async function getCallLogs(req, res, next) {
           `SELECT s.id, s.full_name as name, s.employee_id as employeeId
            FROM staff_users s
            WHERE s.is_active = 1
+             AND UPPER(COALESCE(s.role, '')) <> 'MD'
              AND EXISTS (SELECT 1 FROM staff_call_logs cl WHERE cl.staff_id = s.id)
            ORDER BY s.full_name ASC`
         );
