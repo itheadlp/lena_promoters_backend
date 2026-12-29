@@ -527,9 +527,6 @@ async function getCallLogs(req, res, next) {
       baseWhere.push(tUtc ? 'cl.call_timestamp < ?' : 'cl.call_timestamp <= ?');
       baseParams.push(tUtc || `${String(to).trim()} 23:59:59`);
     }
-    if (staffId !== 'MINE' && mineOnly !== 'true' && mineOnly !== true) {
-      rcWhere.push("UPPER(COALESCE(s.role, '')) <> 'MD'");
-    }
 
     if (q && q.trim()) {
       const term = `%${q.trim()}%`;
