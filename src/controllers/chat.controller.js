@@ -1467,11 +1467,24 @@ async function getIceServers(req, res, next) {
 
     const staticTurn = String(process.env.TURN_URLS || '').trim();
     if (staticTurn) {
-      iceServers.push({
-        urls: staticTurn.split(',').map((u) => u.trim()).filter(Boolean),
-        username: process.env.TURN_USERNAME || undefined,
-        credential: process.env.TURN_CREDENTIAL || undefined,
-      });
+      const urls = staticTurn.split(',').map((u) => u.trim()).filter(Boolean);
+      const turnSecret = String(process.env.TURN_SECRET || '').trim();
+      if (turnSecret) {
+        const ttl = 86400;
+        const unixExpiry = Math.floor(Date.now() / 1000) + ttl;
+        const username = `${unixExpiry}:${req.staff?.id || 'staff'}`;
+        const credential = crypto
+          .createHmac('sha1', turnSecret)
+          .update(username)
+          .digest('base64');
+        iceServers.push({ urls, username, credential });
+      } else {
+        iceServers.push({
+          urls,
+          username: process.env.TURN_USERNAME || undefined,
+          credential: process.env.TURN_CREDENTIAL || undefined,
+        });
+      }
     }
 
     return res.status(200).json({ success: true, iceServers });
