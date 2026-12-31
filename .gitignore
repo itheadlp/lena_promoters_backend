@@ -1,9 +1,25 @@
+# Dependencies
 node_modules/
+
+# Environment and secrets
 .env
+.env.*
+!.env.example
+firebase-service-account.json
+
+# User uploads
+uploads/*
+!uploads/receipts/
+!uploads/properties/
 uploads/receipts/*
 !uploads/receipts/.gitkeep
 uploads/properties/*
 !uploads/properties/.gitkeep
-.DS_Store
+
+# Private files
+private_uploads/
+
+# Logs and OS files
 *.log
 npm-debug.log*
+.DS_Store
