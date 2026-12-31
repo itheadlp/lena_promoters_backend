@@ -513,7 +513,7 @@ async function getCallLogs(req, res, next) {
     }
 
     if (staffId !== 'MINE' && mineOnly !== 'true' && mineOnly !== true) {
-      baseWhere.push("UPPER(COALESCE(s.role, '')) <> 'MD'");
+      baseWhere.push("(UPPER(COALESCE(s.role, '')) <> 'MD' AND UPPER(COALESCE(s.designation, '')) NOT IN ('MD', 'MANAGING DIRECTOR'))");
     }
 
     const fUtc = from ? istDayStartUtcSql(from, 0) : null;
@@ -581,7 +581,7 @@ async function getCallLogs(req, res, next) {
     }
 
     if (staffId !== 'MINE' && mineOnly !== 'true' && mineOnly !== true) {
-      rcWhere.push("UPPER(COALESCE(s.role, '')) <> 'MD'");
+      rcWhere.push("(UPPER(COALESCE(s.role, '')) <> 'MD' AND UPPER(COALESCE(s.designation, '')) NOT IN ('MD', 'MANAGING DIRECTOR'))");
     }
 
     if (q && q.trim()) {
@@ -694,6 +694,7 @@ async function getCallLogs(req, res, next) {
            FROM staff_users s
            WHERE s.is_active = 1
              AND UPPER(COALESCE(s.role, '')) <> 'MD'
+             AND UPPER(COALESCE(s.designation, '')) NOT IN ('MD', 'MANAGING DIRECTOR')
              AND EXISTS (SELECT 1 FROM staff_call_logs cl WHERE cl.staff_id = s.id)
            ORDER BY s.full_name ASC`
         );
@@ -947,7 +948,6 @@ async function getCallLogsEmployeeSummary(req, res, next) {
       params.push(term, term, term, term);
     }
 
-    where.push("UPPER(COALESCE(s.role, '')) <> 'MD'");
     const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
 
     const [countRows] = await pool.query(
@@ -995,7 +995,6 @@ async function getCallLogsEmployeeSummary(req, res, next) {
       rcWhereParams.push(term, term);
     }
 
-    rcWhere.push("UPPER(COALESCE(s.role, '')) <> 'MD'");
     rcSelectParams.push(...closedRangeParams, ...closedRangeParams);
 
     const [cycleRows] = await pool.query(
@@ -1031,7 +1030,6 @@ async function getCallLogsEmployeeSummary(req, res, next) {
       `SELECT id, employee_id as employeeId, full_name as name, COALESCE(designation, '') as designation, COALESCE(role, '') as role
        FROM staff_users
        WHERE is_active = 1
-         AND UPPER(COALESCE(role, '')) <> 'MD'
        ORDER BY full_name ASC`
     );
 
@@ -1209,7 +1207,7 @@ async function getReconnectCycles(req, res, next) {
     }
 
     if (staffId !== 'MINE') {
-      where.push("UPPER(COALESCE(s.role, '')) <> 'MD'");
+      where.push("(UPPER(COALESCE(s.role, '')) <> 'MD' AND UPPER(COALESCE(s.designation, '')) NOT IN ('MD', 'MANAGING DIRECTOR'))");
     }
 
     const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
