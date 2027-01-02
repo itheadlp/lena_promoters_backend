@@ -945,12 +945,430 @@ function buildDailyReportHtml(report) {
       </div>
 
       <p style="font-size:12px;color:#475569;margin-top:18px;">
-        Full Excel report (<strong>Team &amp; Employee Summary</strong> + <strong>Call History Overview</strong>) is attached to this email.
+        Three separate PDF reports are attached to this email:
+        <strong>1. Total Call Report PDF</strong>,
+        <strong>2. Teamwise Report PDF</strong>, and
+        <strong>3. Overall Call History Report PDF</strong>.
       </p>
     </div>
   </div>
 </body>
 </html>`;
+}
+
+/* ---------- Pure-Node Landscape A4 PDF Generator (Zero Dependencies) ---------- */
+function sanitizePdfText(v) {
+  return String(v == null ? '' : v)
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/\u2026/g, '...')
+    .replace(/[^\x20-\x7E]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function pdfEsc(v) {
+  return sanitizePdfText(v)
+    .replace(/\\/g, '\\\\')
+    .replace(/\(/g, '\\(')
+    .replace(/\)/g, '\\)');
+}
+
+function fitPdfText(text, maxWidthPt, fontSize, isBold = false) {
+  const clean = sanitizePdfText(text);
+  if (!clean) return '';
+  const charW = fontSize * (isBold ? 0.56 : 0.52);
+  const maxChars = Math.max(1, Math.floor((maxWidthPt - 6) / charW));
+  if (clean.length <= maxChars) return clean;
+  if (maxChars <= 3) return clean.slice(0, maxChars);
+  return clean.slice(0, maxChars - 2) + '..';
+}
+
+function approxTextWidth(text, fontSize, isBold = false) {
+  return text.length * fontSize * (isBold ? 0.56 : 0.52);
+}
+
+/**
+ * Generates a multi-page Landscape A4 PDF Buffer from structured table sections.
+ */
+function buildPdfDocument({ title, subtitle, metaLine, sections }) {
+  const PW = 842;
+  const PH = 595;
+  const M = 24;
+  const CONTENT_W = PW - 2 * M; // 794
+  const BOTTOM_Y = 38;
+
+  const pages = [];
+  let ops = [];
+  let y = PH - M;
+
+  const newPage = (isFirst) => {
+    if (ops.length > 0) pages.push(ops.join('\n'));
+    ops = [];
+    y = PH - M;
+
+    if (isFirst) {
+      // Navy header banner
+      ops.push('0.039 0.282 0.443 rg');
+      ops.push(`${M} ${y - 44} ${CONTENT_W} 44 re f`);
+      ops.push('1 1 1 rg');
+      ops.push(`BT /F2 13 Tf ${M + 10} ${y - 18} Td (${pdfEsc(title)}) Tj ET`);
+      ops.push(`BT /F1 9 Tf ${M + 10} ${y - 33} Td (${pdfEsc(subtitle + '  |  ' + metaLine)}) Tj ET`);
+      y -= 56;
+    } else {
+      ops.push('0.039 0.282 0.443 rg');
+      ops.push(`BT /F2 10 Tf ${M} ${y - 10} Td (${pdfEsc(title)}) Tj ET`);
+      ops.push('0.39 0.45 0.55 rg');
+      ops.push(`BT /F1 8 Tf ${PW - M - 180} ${y - 10} Td (${pdfEsc(metaLine)}) Tj ET`);
+      y -= 20;
+    }
+  };
+
+  const drawRow = (cols, cells, rowH, { header = false, shade = false, bold = false, fontSize = 7.5 } = {}) => {
+    let x = M;
+    const textY = y - rowH / 2 - fontSize * 0.32;
+    for (let i = 0; i < cols.length; i++) {
+      const col = cols[i];
+      const w = col.width;
+      if (header) {
+        ops.push('0.039 0.282 0.443 rg');
+        ops.push(`${x} ${y - rowH} ${w} ${rowH} re f`);
+        ops.push('0.039 0.282 0.443 RG 0.5 w');
+        ops.push(`${x} ${y - rowH} ${w} ${rowH} re S`);
+      } else {
+        if (shade) {
+          ops.push('0.886 0.910 0.941 rg');
+          ops.push(`${x} ${y - rowH} ${w} ${rowH} re f`);
+        }
+        ops.push('0.796 0.835 0.882 RG 0.4 w');
+        ops.push(`${x} ${y - rowH} ${w} ${rowH} re S`);
+      }
+
+      const useBold = header || bold;
+      const fitted = fitPdfText(cells[i], w, fontSize, useBold);
+      if (fitted) {
+        const tw = approxTextWidth(fitted, fontSize, useBold);
+        let tx = x + 3;
+        if (col.align === 'center') tx = x + Math.max(2, (w - tw) / 2);
+        else if (col.align === 'right') tx = x + Math.max(2, w - tw - 3);
+        ops.push(header ? '1 1 1 rg' : '0.06 0.09 0.16 rg');
+        ops.push(`BT ${useBold ? '/F2' : '/F1'} ${fontSize} Tf ${tx.toFixed(1)} ${textY.toFixed(1)} Td (${pdfEsc(fitted)}) Tj ET`);
+      }
+      x += w;
+    }
+    y -= rowH;
+  };
+
+  newPage(true);
+
+  for (const sec of sections) {
+    const headerH = 22;
+    const rowH = sec.rowH || 17;
+    const needHeading = sec.heading ? 18 : 0;
+
+    if (y - needHeading - headerH - rowH < BOTTOM_Y) {
+      newPage(false);
+    }
+
+    if (sec.heading) {
+      ops.push('0.039 0.282 0.443 rg');
+      ops.push(`BT /F2 10 Tf ${M} ${y - 11} Td (${pdfEsc(sec.heading)}) Tj ET`);
+      y -= 17;
+    }
+
+    const headCells = sec.columns.map((c) => c.label);
+    drawRow(sec.columns, headCells, headerH, { header: true, fontSize: sec.headerFontSize || 7.2 });
+
+    const dataRows = sec.rows || [];
+    if (dataRows.length === 0) {
+      if (y - rowH < BOTTOM_Y) {
+        newPage(false);
+        drawRow(sec.columns, headCells, headerH, { header: true, fontSize: sec.headerFontSize || 7.2 });
+      }
+      const emptyCells = sec.columns.map((_, idx) => (idx === 0 ? 'No records' : ''));
+      drawRow(sec.columns, emptyCells, rowH, { fontSize: sec.fontSize || 7.3 });
+    } else {
+      for (const r of dataRows) {
+        if (y - rowH < BOTTOM_Y) {
+          newPage(false);
+          if (sec.heading) {
+            ops.push('0.039 0.282 0.443 rg');
+            ops.push(`BT /F2 9.5 Tf ${M} ${y - 10} Td (${pdfEsc(sec.heading + ' (cont.)')}) Tj ET`);
+            y -= 15;
+          }
+          drawRow(sec.columns, headCells, headerH, { header: true, fontSize: sec.headerFontSize || 7.2 });
+        }
+        drawRow(sec.columns, r.cells, rowH, {
+          shade: Boolean(r.shade),
+          bold: Boolean(r.bold),
+          fontSize: sec.fontSize || 7.3,
+        });
+      }
+    }
+    y -= 12;
+  }
+
+  if (ops.length > 0) pages.push(ops.join('\n'));
+
+  // Add footers with Page X of Y
+  const totalPages = pages.length;
+  const finalPages = pages.map((content, idx) => {
+    const footer = [
+      '0.39 0.45 0.55 rg',
+      `BT /F1 8 Tf ${M} 18 Td (${pdfEsc("Source: Lena's CRM Application")}) Tj ET`,
+      `BT /F1 8 Tf ${PW - M - 60} 18 Td (${pdfEsc(`Page ${idx + 1} of ${totalPages}`)}) Tj ET`,
+    ].join('\n');
+    return content + '\n' + footer;
+  });
+
+  // Assemble PDF objects
+  const objects = [];
+  const addObj = (body) => {
+    objects.push(body);
+    return objects.length;
+  };
+
+  const fontRegularId = addObj('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>');
+  const fontBoldId = addObj('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>');
+
+  const pageIds = [];
+  const pagesObjPlaceholderIdx = objects.length;
+  objects.push(''); // reserved for /Pages
+
+  for (const streamStr of finalPages) {
+    const streamBytes = Buffer.from(streamStr, 'latin1');
+    const contentId = addObj(`<< /Length ${streamBytes.length} >>\nstream\n${streamStr}\nendstream`);
+    const pageId = addObj(
+      `<< /Type /Page /Parent ${pagesObjPlaceholderIdx + 1} 0 R /MediaBox [0 0 ${PW} ${PH}] ` +
+      `/Resources << /Font << /F1 ${fontRegularId} 0 R /F2 ${fontBoldId} 0 R >> >> /Contents ${contentId} 0 R >>`
+    );
+    pageIds.push(pageId);
+  }
+
+  objects[pagesObjPlaceholderIdx] = `<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(' ')}] /Count ${pageIds.length} >>`;
+  const catalogId = addObj(`<< /Type /Catalog /Pages ${pagesObjPlaceholderIdx + 1} 0 R >>`);
+
+  const chunks = ['%PDF-1.4\n'];
+  const offsets = [0];
+  let byteLen = Buffer.byteLength(chunks[0], 'latin1');
+
+  for (let i = 0; i < objects.length; i++) {
+    offsets.push(byteLen);
+    const entry = `${i + 1} 0 obj\n${objects[i]}\nendobj\n`;
+    chunks.push(entry);
+    byteLen += Buffer.byteLength(entry, 'latin1');
+  }
+
+  const xrefOffset = byteLen;
+  let xref = `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (let i = 1; i <= objects.length; i++) {
+    xref += String(offsets[i]).padStart(10, '0') + ' 00000 n \n';
+  }
+  xref += `trailer\n<< /Size ${objects.length + 1} /Root ${catalogId} 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+  chunks.push(xref);
+
+  return Buffer.from(chunks.join(''), 'latin1');
+}
+
+const EMP_PDF_COLS = [
+  { label: '#', width: 24, align: 'center' },
+  { label: 'Employee Name', width: 120, align: 'left' },
+  { label: 'Designation', width: 86, align: 'left' },
+  { label: 'Total', width: 38, align: 'center' },
+  { label: 'Office', width: 38, align: 'center' },
+  { label: 'Client', width: 38, align: 'center' },
+  { label: 'In', width: 34, align: 'center' },
+  { label: 'Out', width: 34, align: 'center' },
+  { label: 'Missed', width: 40, align: 'center' },
+  { label: 'RC Done', width: 46, align: 'center' },
+  { label: 'RC Pend', width: 46, align: 'center' },
+  { label: 'Rej', width: 34, align: 'center' },
+  { label: '>30s', width: 38, align: 'center' },
+  { label: '>30s NE', width: 48, align: 'center' },
+  { label: '0s', width: 34, align: 'center' },
+  { label: 'Talk Time', width: 96, align: 'center' },
+];
+
+const empMetricCells = (r) => [
+  r.total, r.officeCalls, r.clientCalls, r.incoming, r.outgoing,
+  r.missed, r.successful, r.pending, r.rejected, r.over30,
+  r.over30NoEntry, r.zero, formatHms(r.talkSec),
+];
+
+function buildTotalCallPdfBuffer(report) {
+  const ot = report.overallTotal;
+  return buildPdfDocument({
+    title: "LENA PROMOTERS - TOTAL CALL LOGS REPORT",
+    subtitle: 'Employee-wise Total Call Logs Summary',
+    metaLine: `Date: ${report.dateYmd}  |  Generated: ${report.generatedAt} IST`,
+    sections: [
+      {
+        heading: 'Employee-wise Call Summary (Total Calls = Office + Client; other columns = Client calls only)',
+        columns: EMP_PDF_COLS,
+        rows: [
+          ...report.employeeRows.map((r, i) => ({
+            cells: [i + 1, r.name, r.designation, ...empMetricCells(r)],
+          })),
+          {
+            shade: true,
+            bold: true,
+            cells: ['', 'Total', '', ...empMetricCells(ot)],
+          },
+        ],
+      },
+    ],
+  });
+}
+
+function buildTeamwisePdfBuffer(report) {
+  const teamSummaryCols = [
+    { label: 'Team', width: 200, align: 'left' },
+    { label: 'Total', width: 42, align: 'center' },
+    { label: 'Office', width: 42, align: 'center' },
+    { label: 'Client', width: 42, align: 'center' },
+    { label: 'In', width: 38, align: 'center' },
+    { label: 'Out', width: 38, align: 'center' },
+    { label: 'Missed', width: 44, align: 'center' },
+    { label: 'RC Done', width: 50, align: 'center' },
+    { label: 'RC Pend', width: 50, align: 'center' },
+    { label: 'Rej', width: 38, align: 'center' },
+    { label: '>30s', width: 42, align: 'center' },
+    { label: '>30s NE', width: 52, align: 'center' },
+    { label: '0s', width: 38, align: 'center' },
+    { label: 'Talk Time', width: 78, align: 'center' },
+  ];
+
+  const sumBucket = (rows) => {
+    const keys = [
+      'total', 'officeCalls', 'clientCalls', 'incoming', 'outgoing', 'missed',
+      'successful', 'pending', 'rejected', 'over30', 'over30NoEntry', 'zero', 'talkSec',
+    ];
+    const out = {};
+    for (const k of keys) out[k] = rows.reduce((t, r) => t + (Number(r[k]) || 0), 0);
+    return out;
+  };
+
+  const teamBuckets = [
+    { key: 'vijaya', label: "Mrs. Vijaya's team" },
+    { key: 'saravanan', label: "Mr. Saravanan's team" },
+    { key: 'OTHER', label: 'Other staff (MD, HR, others)' },
+  ];
+
+  const sections = [
+    {
+      heading: '1. Team Total Summary',
+      columns: teamSummaryCols,
+      rows: report.teamRowsSummary.map((t) => ({
+        shade: t.strong,
+        bold: t.strong,
+        cells: [t.label, ...empMetricCells(t)],
+      })),
+    },
+  ];
+
+  for (const b of teamBuckets) {
+    const part = report.employeeRows.filter((r) => r.teamKey === b.key);
+    if (!part.length) continue;
+    const sub = sumBucket(part);
+    sections.push({
+      heading: b.label,
+      columns: EMP_PDF_COLS,
+      rows: [
+        ...part.map((r, i) => ({
+          cells: [i + 1, r.name, r.designation, ...empMetricCells(r)],
+        })),
+        {
+          shade: true,
+          bold: true,
+          cells: ['', `${b.label} - Total`, '', ...empMetricCells(sub)],
+        },
+      ],
+    });
+  }
+
+  return buildPdfDocument({
+    title: "LENA PROMOTERS - TEAMWISE CALL LOGS REPORT",
+    subtitle: 'Team Totals & Team-wise Employee Breakdown',
+    metaLine: `Date: ${report.dateYmd}  |  Generated: ${report.generatedAt} IST`,
+    sections,
+  });
+}
+
+function buildOverallOverviewPdfBuffer(report) {
+  const ho = report.historyOverview;
+  return buildPdfDocument({
+    title: "LENA PROMOTERS - OVERALL CALL HISTORY REPORT",
+    subtitle: 'All Employees Work Reports & Call History Overview',
+    metaLine: `Date: ${report.dateYmd}  |  Generated: ${report.generatedAt} IST`,
+    sections: [
+      {
+        heading: '1. Overall Call History Summary',
+        columns: [
+          { label: 'Total Entries', width: 113, align: 'center' },
+          { label: 'Calls Logged', width: 113, align: 'center' },
+          { label: 'Connected - Willing', width: 113, align: 'center' },
+          { label: 'Not Willing', width: 113, align: 'center' },
+          { label: 'Follow-ups', width: 113, align: 'center' },
+          { label: 'No Answer', width: 113, align: 'center' },
+          { label: 'Site Visits Planned', width: 116, align: 'center' },
+        ],
+        rows: [
+          {
+            shade: true,
+            bold: true,
+            cells: [
+              ho.totalEntries, ho.totalCallsLogged, ho.willing,
+              ho.notWilling, ho.followUps, ho.noAnswer, ho.siteVisitsPlanned,
+            ],
+          },
+        ],
+      },
+      {
+        heading: '2. Employee-wise Call History Overview',
+        columns: [
+          { label: '#', width: 28, align: 'center' },
+          { label: 'Employee Name', width: 150, align: 'left' },
+          { label: 'Team', width: 130, align: 'left' },
+          { label: 'Entries', width: 62, align: 'center' },
+          { label: 'Calls', width: 62, align: 'center' },
+          { label: 'Willing', width: 68, align: 'center' },
+          { label: 'Not Willing', width: 76, align: 'center' },
+          { label: 'Follow-ups', width: 74, align: 'center' },
+          { label: 'No Answer', width: 72, align: 'center' },
+          { label: 'Site Visits', width: 72, align: 'center' },
+        ],
+        rows: report.historyByEmployee.map((e, i) => ({
+          cells: [
+            i + 1, e.staffName, e.teamName, e.entries, e.callsLogged,
+            e.willing, e.notWilling, e.followUps, e.noAnswer, e.siteVisitsPlanned,
+          ],
+        })),
+      },
+      {
+        heading: '3. Detailed Call History Entries',
+        columns: [
+          { label: '#', width: 26, align: 'center' },
+          { label: 'Employee', width: 90, align: 'left' },
+          { label: 'Customer', width: 96, align: 'left' },
+          { label: 'Phone', width: 78, align: 'left' },
+          { label: 'Type', width: 56, align: 'center' },
+          { label: 'Status', width: 106, align: 'left' },
+          { label: 'Project', width: 86, align: 'left' },
+          { label: 'Budget', width: 62, align: 'center' },
+          { label: 'Site Visit', width: 74, align: 'center' },
+          { label: 'Remarks', width: 120, align: 'left' },
+        ],
+        rows: report.workReportRows.map((w, i) => ({
+          cells: [
+            i + 1, w.staffName || '', w.customerName || '', w.contactPhone || '',
+            w.callType || '', w.callStatus || '', w.project || '',
+            w.budget || '', w.siteVisit || '', w.remarks || '',
+          ],
+        })),
+      },
+    ],
+  });
 }
 
 /**
@@ -966,32 +1384,47 @@ async function sendDailyMdReportEmail({ dateYmd = todayIstYmd(), recipients = ge
   }
 
   const report = await collectDailyReportData(dateYmd);
-  const xlsxBuffer = buildDailyReportXlsxBuffer(report);
+  const totalCallPdf = buildTotalCallPdfBuffer(report);
+  const teamwisePdf = buildTeamwisePdfBuffer(report);
+  const overallPdf = buildOverallOverviewPdfBuffer(report);
   const html = buildDailyReportHtml(report);
   const senderUser = process.env.EMAIL_USER;
-  const filename = `Lena_Daily_MD_Report_${report.dateYmd}.xlsx`;
+
+  const totalFile = `Lena_Total_Call_Report_${report.dateYmd}.pdf`;
+  const teamFile = `Lena_Teamwise_Report_${report.dateYmd}.pdf`;
+  const overallFile = `Lena_Overall_Report_${report.dateYmd}.pdf`;
 
   const info = await transporter.sendMail({
     from: `"Lena Promoters CRM" <${senderUser}>`,
     to: recipients.join(', '),
-    subject: `Lena Daily Call Logs & Overview Report - ${report.dateYmd}`,
+    subject: `Lena Daily Call Logs & Overview Reports (PDF) - ${report.dateYmd}`,
     text:
-      `Lena Promoters Daily Report (${report.dateYmd})\n` +
+      `Lena Promoters Daily Reports (${report.dateYmd})\n` +
       `Total Calls: ${report.overallTotal.total} (Client: ${report.overallTotal.clientCalls}, Office: ${report.overallTotal.officeCalls})\n` +
       `Total Talk Time: ${formatHms(report.overallTotal.talkSec)}\n` +
       `Call History Entries: ${report.historyOverview.totalEntries} (Willing: ${report.historyOverview.willing}, Site Visits: ${report.historyOverview.siteVisitsPlanned})\n` +
-      `Please see the attached Excel file: ${filename}`,
+      `Attached PDFs:\n1. ${totalFile}\n2. ${teamFile}\n3. ${overallFile}`,
     html,
     attachments: [
       {
-        filename,
-        content: xlsxBuffer,
-        contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        filename: totalFile,
+        content: totalCallPdf,
+        contentType: 'application/pdf',
+      },
+      {
+        filename: teamFile,
+        content: teamwisePdf,
+        contentType: 'application/pdf',
+      },
+      {
+        filename: overallFile,
+        content: overallPdf,
+        contentType: 'application/pdf',
       },
     ],
   });
 
-  console.log(`✅ [Daily MD Report] Sent ${filename} to ${recipients.join(', ')} (MessageId: ${info.messageId})`);
+  console.log(`✅ [Daily MD Report] Sent 3 PDFs (${totalFile}, ${teamFile}, ${overallFile}) to ${recipients.join(', ')} (MessageId: ${info.messageId})`);
   return {
     success: true,
     dateYmd: report.dateYmd,
@@ -1045,6 +1478,9 @@ function initDailyReportEmailScheduler() {
 module.exports = {
   collectDailyReportData,
   buildDailyReportXlsxBuffer,
+  buildTotalCallPdfBuffer,
+  buildTeamwisePdfBuffer,
+  buildOverallOverviewPdfBuffer,
   buildDailyReportHtml,
   sendDailyMdReportEmail,
   initDailyReportEmailScheduler,
