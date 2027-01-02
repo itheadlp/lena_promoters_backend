@@ -225,6 +225,8 @@ async function collectDailyReportData(dateYmd = todayIstYmd()) {
         total: 0,
         officeCalls: 0,
         clientCalls: 0,
+        convertedToEntry: 0,
+        pendingEntry: 0,
         incoming: 0,
         outgoing: 0,
         missed: 0,
@@ -252,6 +254,8 @@ async function collectDailyReportData(dateYmd = todayIstYmd()) {
     const type = String(c.callType || '').toUpperCase();
     const dur = Number(c.durationSeconds || 0);
     const logged = Number(c.isAddedToEntry || 0) === 1;
+    if (logged) agg.convertedToEntry += 1;
+    else agg.pendingEntry += 1;
 
     if (type === 'INCOMING') agg.incoming += 1;
     else if (type === 'OUTGOING') agg.outgoing += 1;
@@ -290,6 +294,8 @@ async function collectDailyReportData(dateYmd = todayIstYmd()) {
         total: agg.total,
         officeCalls: agg.officeCalls,
         clientCalls: agg.clientCalls,
+        convertedToEntry: agg.convertedToEntry,
+        pendingEntry: agg.pendingEntry,
         incoming: agg.incoming,
         outgoing: agg.outgoing,
         missed: agg.missed,
@@ -306,8 +312,9 @@ async function collectDailyReportData(dateYmd = todayIstYmd()) {
 
   const sumRows = (rows, label, strong = false) => {
     const numKeys = [
-      'total', 'officeCalls', 'clientCalls', 'incoming', 'outgoing', 'missed',
-      'successful', 'pending', 'rejected', 'over30', 'over30NoEntry', 'zero', 'talkSec',
+      'total', 'officeCalls', 'clientCalls', 'convertedToEntry', 'pendingEntry',
+      'incoming', 'outgoing', 'missed', 'successful', 'pending', 'rejected',
+      'over30', 'over30NoEntry', 'zero', 'talkSec',
     ];
     const acc = { label, strong };
     for (const k of numKeys) {
@@ -350,7 +357,16 @@ async function collectDailyReportData(dateYmd = todayIstYmd()) {
     'Follow Up Calls', 'WhatsApp Follow-up', 'Call Back Requested',
   ]);
 
+  const overallTotals = teamRowsSummary[teamRowsSummary.length - 1];
+  const convPct = overallTotals.clientCalls > 0
+    ? `${Math.round((overallTotals.convertedToEntry / overallTotals.clientCalls) * 100)}%`
+    : '0%';
+
   const historyOverview = {
+    clientCalls: overallTotals.clientCalls,
+    convertedToEntry: overallTotals.convertedToEntry,
+    pendingEntry: overallTotals.pendingEntry,
+    conversionPct: convPct,
     totalEntries: workReportRows.length,
     totalCallsLogged: 0,
     willing: 0,
@@ -361,13 +377,43 @@ async function collectDailyReportData(dateYmd = todayIstYmd()) {
     pipelineValue: 0,
   };
 
+  const empCallsById = new Map(employeeRows.map((r) => [String(r.id), r]));
   const historyByEmpMap = new Map();
+  for (const r of employeeRows) {
+    if (r.clientCalls > 0) {
+      const pct = `${Math.round((r.convertedToEntry / r.clientCalls) * 100)}%`;
+      historyByEmpMap.set(String(r.id), {
+        staffName: r.name,
+        teamName: r.teamName || 'Unassigned',
+        clientCalls: r.clientCalls,
+        convertedToEntry: r.convertedToEntry,
+        pendingEntry: r.pendingEntry,
+        conversionPct: pct,
+        entries: 0,
+        callsLogged: 0,
+        willing: 0,
+        notWilling: 0,
+        followUps: 0,
+        noAnswer: 0,
+        siteVisitsPlanned: 0,
+      });
+    }
+  }
+
   for (const wr of workReportRows) {
     const eid = String(wr.employeeId || wr.staffName);
     if (!historyByEmpMap.has(eid)) {
+      const cr = empCallsById.get(eid);
+      const cc = cr ? cr.clientCalls : 0;
+      const cv = cr ? cr.convertedToEntry : 0;
+      const pe = cr ? cr.pendingEntry : 0;
       historyByEmpMap.set(eid, {
         staffName: wr.staffName || 'Staff',
         teamName: wr.teamName || 'Unassigned',
+        clientCalls: cc,
+        convertedToEntry: cv,
+        pendingEntry: pe,
+        conversionPct: cc > 0 ? `${Math.round((cv / cc) * 100)}%` : '0%',
         entries: 0,
         callsLogged: 0,
         willing: 0,
@@ -411,7 +457,7 @@ async function collectDailyReportData(dateYmd = todayIstYmd()) {
   }
 
   const historyByEmployee = Array.from(historyByEmpMap.values()).sort(
-    (a, b) => b.entries - a.entries || a.staffName.localeCompare(b.staffName)
+    (a, b) => b.clientCalls - a.clientCalls || b.entries - a.entries || a.staffName.localeCompare(b.staffName)
   );
 
   return {
@@ -787,168 +833,101 @@ function buildDailyReportHtml(report) {
     .map(
       (t) => `
       <tr style="${t.strong ? 'background:#e2e8f0;font-weight:700;' : ''}">
-        <td style="padding:7px 10px;border:1px solid #cbd5e1;text-align:left;">${escapeHtml(t.label)}</td>
-        <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;">${t.total}</td>
-        <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;">${t.officeCalls}</td>
-        <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;">${t.clientCalls}</td>
-        <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;">${t.incoming}</td>
-        <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;">${t.outgoing}</td>
-        <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;">${t.missed}</td>
-        <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;">${t.successful}</td>
-        <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;">${t.pending}</td>
-        <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;">${t.rejected}</td>
-        <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;">${t.over30}</td>
-        <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;">${t.over30NoEntry}</td>
-        <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;">${t.zero}</td>
-        <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;">${formatHms(t.talkSec)}</td>
+        <td style="padding:6px 6px;border:1px solid #cbd5e1;text-align:left;">${escapeHtml(t.label)}</td>
+        <td style="padding:6px 4px;border:1px solid #cbd5e1;text-align:center;">${t.total}</td>
+        <td style="padding:6px 4px;border:1px solid #cbd5e1;text-align:center;">${t.officeCalls}</td>
+        <td style="padding:6px 4px;border:1px solid #cbd5e1;text-align:center;">${t.clientCalls}</td>
+        <td style="padding:6px 4px;border:1px solid #cbd5e1;text-align:center;">${t.incoming}</td>
+        <td style="padding:6px 4px;border:1px solid #cbd5e1;text-align:center;">${t.outgoing}</td>
+        <td style="padding:6px 4px;border:1px solid #cbd5e1;text-align:center;">${t.missed}</td>
+        <td style="padding:6px 4px;border:1px solid #cbd5e1;text-align:center;">${t.successful}/${t.successful + t.pending}</td>
+        <td style="padding:6px 4px;border:1px solid #cbd5e1;text-align:center;white-space:nowrap;">${formatHms(t.talkSec)}</td>
       </tr>`
     )
     .join('');
-
-  const empTableRows = report.employeeRows
-    .map(
-      (r, idx) => `
-      <tr>
-        <td style="padding:6px 8px;border:1px solid #cbd5e1;text-align:center;">${idx + 1}</td>
-        <td style="padding:6px 8px;border:1px solid #cbd5e1;text-align:left;">${escapeHtml(r.name)}</td>
-        <td style="padding:6px 8px;border:1px solid #cbd5e1;text-align:left;">${escapeHtml(r.designation)}</td>
-        <td style="padding:6px 8px;border:1px solid #cbd5e1;text-align:center;">${r.total}</td>
-        <td style="padding:6px 8px;border:1px solid #cbd5e1;text-align:center;">${r.officeCalls}</td>
-        <td style="padding:6px 8px;border:1px solid #cbd5e1;text-align:center;">${r.clientCalls}</td>
-        <td style="padding:6px 8px;border:1px solid #cbd5e1;text-align:center;">${r.incoming}</td>
-        <td style="padding:6px 8px;border:1px solid #cbd5e1;text-align:center;">${r.outgoing}</td>
-        <td style="padding:6px 8px;border:1px solid #cbd5e1;text-align:center;">${r.missed}</td>
-        <td style="padding:6px 8px;border:1px solid #cbd5e1;text-align:center;">${r.successful}</td>
-        <td style="padding:6px 8px;border:1px solid #cbd5e1;text-align:center;">${r.pending}</td>
-        <td style="padding:6px 8px;border:1px solid #cbd5e1;text-align:center;">${r.rejected}</td>
-        <td style="padding:6px 8px;border:1px solid #cbd5e1;text-align:center;">${r.over30}</td>
-        <td style="padding:6px 8px;border:1px solid #cbd5e1;text-align:center;">${r.over30NoEntry}</td>
-        <td style="padding:6px 8px;border:1px solid #cbd5e1;text-align:center;">${r.zero}</td>
-        <td style="padding:6px 8px;border:1px solid #cbd5e1;text-align:center;">${formatHms(r.talkSec)}</td>
-      </tr>`
-    )
-    .join('');
-
-  const historyEmpRows =
-    report.historyByEmployee.length > 0
-      ? report.historyByEmployee
-          .map(
-            (e, idx) => `
-          <tr>
-            <td style="padding:6px 8px;border:1px solid #cbd5e1;text-align:center;">${idx + 1}</td>
-            <td style="padding:6px 8px;border:1px solid #cbd5e1;text-align:left;">${escapeHtml(e.staffName)}</td>
-            <td style="padding:6px 8px;border:1px solid #cbd5e1;text-align:left;">${escapeHtml(e.teamName)}</td>
-            <td style="padding:6px 8px;border:1px solid #cbd5e1;text-align:center;">${e.entries}</td>
-            <td style="padding:6px 8px;border:1px solid #cbd5e1;text-align:center;">${e.callsLogged}</td>
-            <td style="padding:6px 8px;border:1px solid #cbd5e1;text-align:center;">${e.willing}</td>
-            <td style="padding:6px 8px;border:1px solid #cbd5e1;text-align:center;">${e.notWilling}</td>
-            <td style="padding:6px 8px;border:1px solid #cbd5e1;text-align:center;">${e.followUps}</td>
-            <td style="padding:6px 8px;border:1px solid #cbd5e1;text-align:center;">${e.noAnswer}</td>
-            <td style="padding:6px 8px;border:1px solid #cbd5e1;text-align:center;">${e.siteVisitsPlanned}</td>
-          </tr>`
-          )
-          .join('')
-      : `<tr><td colspan="10" style="padding:10px;border:1px solid #cbd5e1;text-align:center;color:#64748b;">No CRM call entries submitted for ${escapeHtml(report.dateYmd)} yet.</td></tr>`;
 
   const th = (label) =>
-    `<th style="padding:7px 8px;background:#0A4871;color:#fff;border:1px solid #0A4871;font-size:11px;text-align:center;">${escapeHtml(label)}</th>`;
+    `<th style="padding:6px 4px;background:#0A4871;color:#fff;border:1px solid #0A4871;font-size:11px;text-align:center;">${escapeHtml(label)}</th>`;
+
+  const kpiCard = (title, value, sub) => `
+    <td width="50%" valign="top" style="padding:5px;">
+      <table width="100%" cellpadding="0" cellspacing="0" style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;">
+        <tr>
+          <td style="padding:10px 12px;">
+            <div style="font-size:10px;color:#475569;text-transform:uppercase;letter-spacing:0.4px;">${escapeHtml(title)}</div>
+            <div style="font-size:18px;font-weight:700;color:#0A4871;margin:3px 0;">${escapeHtml(String(value))}</div>
+            <div style="font-size:11px;color:#64748b;">${escapeHtml(sub)}</div>
+          </td>
+        </tr>
+      </table>
+    </td>`;
 
   return `<!DOCTYPE html>
 <html>
-<head><meta charset="utf-8"></head>
-<body style="font-family:'Segoe UI',Roboto,Arial,sans-serif;background:#f6f8fb;margin:0;padding:18px;color:#0f172a;">
-  <div style="max-width:1100px;margin:0 auto;background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0;">
-    <div style="background:linear-gradient(135deg,#0A1627,#142B4A);padding:20px 24px;color:#fff;">
-      <h1 style="margin:0 0 4px 0;font-size:20px;color:#C89B3C;">SUMMARY OF LENA'S DAILY CALL LOGS &amp; CALL HISTORY REPORT</h1>
-      <p style="margin:0;font-size:13px;color:#E8EEF5;">Report Date: <strong>${escapeHtml(report.dateYmd)}</strong> &bull; Generated: ${escapeHtml(report.generatedAt)} IST &bull; Source: Lena's CRM Application</p>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+</head>
+<body style="font-family:'Segoe UI',Roboto,Arial,sans-serif;background:#f6f8fb;margin:0;padding:10px;color:#0f172a;">
+  <div style="max-width:680px;margin:0 auto;background:#ffffff;border-radius:10px;overflow:hidden;border:1px solid #e2e8f0;">
+    <div style="background:#0A4871;padding:16px 18px;color:#fff;">
+      <h1 style="margin:0 0 4px 0;font-size:17px;color:#FACC15;">LENA PROMOTERS - DAILY REPORT SUMMARY</h1>
+      <p style="margin:0;font-size:12px;color:#E8EEF5;">Date: <strong>${escapeHtml(report.dateYmd)}</strong> &bull; ${escapeHtml(report.generatedAt)} IST</p>
     </div>
 
-    <div style="padding:20px 24px;">
-      <div style="display:flex;flex-wrap:wrap;gap:12px;margin-bottom:18px;">
-        <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:10px 14px;min-width:140px;">
-          <div style="font-size:11px;color:#475569;text-transform:uppercase;">Total Calls</div>
-          <div style="font-size:20px;font-weight:700;color:#0A4871;">${ot.total}</div>
-          <div style="font-size:11px;color:#64748b;">Client: ${ot.clientCalls} &bull; Office: ${ot.officeCalls}</div>
-        </div>
-        <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:10px 14px;min-width:140px;">
-          <div style="font-size:11px;color:#475569;text-transform:uppercase;">Total Talk Time</div>
-          <div style="font-size:20px;font-weight:700;color:#0A4871;">${formatHms(ot.talkSec)}</div>
-          <div style="font-size:11px;color:#64748b;">&gt;30s Calls: ${ot.over30}</div>
-        </div>
-        <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:10px 14px;min-width:140px;">
-          <div style="font-size:11px;color:#475569;text-transform:uppercase;">Missed Reconnects</div>
-          <div style="font-size:20px;font-weight:700;color:#0A4871;">${ot.successful} / ${ot.successful + ot.pending}</div>
-          <div style="font-size:11px;color:#64748b;">Pending: ${ot.pending}</div>
-        </div>
-        <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:10px 14px;min-width:140px;">
-          <div style="font-size:11px;color:#475569;text-transform:uppercase;">Call History Entries</div>
-          <div style="font-size:20px;font-weight:700;color:#0A4871;">${ho.totalEntries}</div>
-          <div style="font-size:11px;color:#64748b;">Willing: ${ho.willing} &bull; Site Visits: ${ho.siteVisitsPlanned}</div>
-        </div>
-      </div>
+    <div style="padding:14px;">
+      <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin-bottom:12px;">
+        <tr>
+          ${kpiCard('Total Calls', ot.total, `Client: ${ot.clientCalls} | Office: ${ot.officeCalls}`)}
+          ${kpiCard('Call-to-Entry (No Office)', `${ho.convertedToEntry} / ${ho.clientCalls}`, `Converted: ${ho.conversionPct} | Pending: ${ho.pendingEntry}`)}
+        </tr>
+        <tr>
+          ${kpiCard('Total Talk Time', formatHms(ot.talkSec), `>30s Calls: ${ot.over30} | >30s No Entry: ${ot.over30NoEntry}`)}
+          ${kpiCard('Missed Reconnects', `${ot.successful} / ${ot.successful + ot.pending}`, `Pending: ${ot.pending} | Site Visits: ${ho.siteVisitsPlanned}`)}
+        </tr>
+      </table>
 
-      <h2 style="font-size:15px;color:#0A4871;margin:16px 0 8px;">1. Teamwise Call Logs Summary</h2>
-      <p style="font-size:12px;color:#64748b;margin:0 0 8px;">Total Calls = Office Calls + Client Calls. Other columns count client calls only.</p>
-      <div style="overflow-x:auto;">
-        <table style="border-collapse:collapse;width:100%;font-size:12px;">
+      <h2 style="font-size:14px;color:#0A4871;margin:12px 0 6px;">1. Teamwise Totals Summary</h2>
+      <div style="overflow-x:auto;-webkit-overflow-scrolling:touch;">
+        <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;font-size:11.5px;">
           <thead>
             <tr>
-              ${th('Team')}${th('Total')}${th('Office')}${th('Client')}${th('Incoming')}${th('Outgoing')}${th('Missed')}${th('Reconnect Done')}${th('Reconnect Pending')}${th('Rejected')}${th('>30s')}${th('>30s No Entry')}${th('0s Calls')}${th('Talk Time')}
+              ${th('Team')}${th('Total')}${th('Office')}${th('Client')}${th('In')}${th('Out')}${th('Miss')}${th('RC')}${th('Talk Time')}
             </tr>
           </thead>
           <tbody>${teamTableRows}</tbody>
         </table>
       </div>
 
-      <h2 style="font-size:15px;color:#0A4871;margin:22px 0 8px;">2. Employee-wise Call Logs Summary</h2>
-      <div style="overflow-x:auto;">
-        <table style="border-collapse:collapse;width:100%;font-size:12px;">
+      <h2 style="font-size:14px;color:#0A4871;margin:16px 0 6px;">2. Call-to-Entry &amp; Entries Overview (Without Office Calls)</h2>
+      <div style="overflow-x:auto;-webkit-overflow-scrolling:touch;">
+        <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;font-size:11.5px;">
           <thead>
             <tr>
-              ${th('#')}${th('Employee Name')}${th('Designation')}${th('Total')}${th('Office')}${th('Client')}${th('Incoming')}${th('Outgoing')}${th('Missed')}${th('Reconnect Done')}${th('Reconnect Pending')}${th('Rejected')}${th('>30s')}${th('>30s No Entry')}${th('0s Calls')}${th('Talk Time')}
+              ${th('Client Calls')}${th('Converted')}${th('Pending')}${th('Conv %')}${th('Entries')}${th('Willing')}${th('Not Willing')}${th('Follow-ups')}${th('Site Visits')}
             </tr>
           </thead>
           <tbody>
-            ${empTableRows}
             <tr style="background:#e2e8f0;font-weight:700;">
-              <td style="padding:7px 8px;border:1px solid #cbd5e1;"></td>
-              <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:left;">Total</td>
-              <td style="padding:7px 8px;border:1px solid #cbd5e1;"></td>
-              <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;">${ot.total}</td>
-              <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;">${ot.officeCalls}</td>
-              <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;">${ot.clientCalls}</td>
-              <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;">${ot.incoming}</td>
-              <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;">${ot.outgoing}</td>
-              <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;">${ot.missed}</td>
-              <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;">${ot.successful}</td>
-              <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;">${ot.pending}</td>
-              <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;">${ot.rejected}</td>
-              <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;">${ot.over30}</td>
-              <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;">${ot.over30NoEntry}</td>
-              <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;">${ot.zero}</td>
-              <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;">${formatHms(ot.talkSec)}</td>
+              <td style="padding:7px 4px;border:1px solid #cbd5e1;text-align:center;">${ho.clientCalls}</td>
+              <td style="padding:7px 4px;border:1px solid #cbd5e1;text-align:center;">${ho.convertedToEntry}</td>
+              <td style="padding:7px 4px;border:1px solid #cbd5e1;text-align:center;">${ho.pendingEntry}</td>
+              <td style="padding:7px 4px;border:1px solid #cbd5e1;text-align:center;">${escapeHtml(ho.conversionPct)}</td>
+              <td style="padding:7px 4px;border:1px solid #cbd5e1;text-align:center;">${ho.totalEntries}</td>
+              <td style="padding:7px 4px;border:1px solid #cbd5e1;text-align:center;">${ho.willing}</td>
+              <td style="padding:7px 4px;border:1px solid #cbd5e1;text-align:center;">${ho.notWilling}</td>
+              <td style="padding:7px 4px;border:1px solid #cbd5e1;text-align:center;">${ho.followUps}</td>
+              <td style="padding:7px 4px;border:1px solid #cbd5e1;text-align:center;">${ho.siteVisitsPlanned}</td>
             </tr>
           </tbody>
         </table>
       </div>
 
-      <h2 style="font-size:15px;color:#0A4871;margin:22px 0 8px;">3. Call History Overview (All Employees Work Reports)</h2>
-      <div style="overflow-x:auto;">
-        <table style="border-collapse:collapse;width:100%;font-size:12px;">
-          <thead>
-            <tr>
-              ${th('#')}${th('Employee Name')}${th('Team')}${th('Entries')}${th('Calls Logged')}${th('Willing')}${th('Not Willing')}${th('Follow-ups')}${th('No Answer')}${th('Site Visits')}
-            </tr>
-          </thead>
-          <tbody>${historyEmpRows}</tbody>
-        </table>
-      </div>
-
-      <p style="font-size:12px;color:#475569;margin-top:18px;">
-        Three separate PDF reports are attached to this email:
-        <strong>1. Total Call Report PDF</strong>,
-        <strong>2. Teamwise Report PDF</strong>, and
-        <strong>3. Overall Call History Report PDF</strong>.
+      <p style="font-size:12px;color:#475569;margin:14px 0 0 0;line-height:1.5;">
+        <strong>Attached 3 PDFs:</strong><br>
+        1. Total &amp; Teamwise Totals PDF<br>
+        2. Teamwise Employee Breakdown PDF<br>
+        3. Call-to-Entry &amp; Entries Overview PDF
       </p>
     </div>
   </div>
@@ -1214,34 +1193,19 @@ const TEAM_PDF_COLS = [
 ];
 
 function buildTotalCallPdfBuffer(report) {
-  const ot = report.overallTotal;
   return buildPdfDocument({
     title: "LENA PROMOTERS - TOTAL DATA & TEAMWISE RECORD",
-    subtitle: 'Team Total Summary + All Employees Call Summary',
+    subtitle: 'Totals Summary Only (Total = Office + Client; other columns = Client calls only)',
     metaLine: `Date: ${report.dateYmd}  |  Generated: ${report.generatedAt} IST`,
     sections: [
       {
-        heading: '1. Teamwise Total Record',
+        heading: 'Teamwise & Overall Totals Summary',
         columns: TEAM_PDF_COLS,
         rows: report.teamRowsSummary.map((t) => ({
           shade: t.strong,
           bold: t.strong,
           cells: [t.label, ...empMetricCells(t)],
         })),
-      },
-      {
-        heading: '2. Employee-wise Total Data (Total = Office + Client; other columns = Client calls only)',
-        columns: EMP_PDF_COLS,
-        rows: [
-          ...report.employeeRows.map((r, i) => ({
-            cells: [i + 1, r.name, r.designation, ...empMetricCells(r)],
-          })),
-          {
-            shade: true,
-            bold: true,
-            cells: ['', 'Total', '', ...empMetricCells(ot)],
-          },
-        ],
       },
     ],
   });
@@ -1309,60 +1273,67 @@ function buildTeamwisePdfBuffer(report) {
 function buildOverallOverviewPdfBuffer(report) {
   const ho = report.historyOverview;
   return buildPdfDocument({
-    title: "LENA PROMOTERS - ENTRIES OVERVIEW REPORT",
-    subtitle: 'Overview of CRM Entries Entered by Employees',
+    title: "LENA PROMOTERS - CALL-TO-ENTRY & ENTRIES OVERVIEW",
+    subtitle: 'Client Calls (Without Office Calls) Converted to CRM Entries',
     metaLine: `Date: ${report.dateYmd}  |  Generated: ${report.generatedAt} IST`,
     sections: [
       {
-        heading: '1. Overall Entries Summary',
+        heading: '1. Overall Call-to-Entry Conversion & Entries Summary (Without Office Calls)',
         columns: [
-          { label: 'Total Entries', width: 113, align: 'center' },
-          { label: 'Calls Logged', width: 113, align: 'center' },
-          { label: 'Connected - Willing', width: 113, align: 'center' },
-          { label: 'Not Willing', width: 113, align: 'center' },
-          { label: 'Follow-ups', width: 113, align: 'center' },
-          { label: 'No Answer', width: 113, align: 'center' },
-          { label: 'Site Visits Planned', width: 116, align: 'center' },
+          { label: 'Client Calls', width: 78, align: 'center' },
+          { label: 'Converted Entry', width: 84, align: 'center' },
+          { label: 'Pending Entry', width: 80, align: 'center' },
+          { label: 'Conv %', width: 62, align: 'center' },
+          { label: 'CRM Entries', width: 76, align: 'center' },
+          { label: 'Willing', width: 76, align: 'center' },
+          { label: 'Not Willing', width: 82, align: 'center' },
+          { label: 'Follow-ups', width: 82, align: 'center' },
+          { label: 'No Answer', width: 82, align: 'center' },
+          { label: 'Site Visits', width: 92, align: 'center' },
         ],
         rows: [
           {
             shade: true,
             bold: true,
             cells: [
-              ho.totalEntries, ho.totalCallsLogged, ho.willing,
-              ho.notWilling, ho.followUps, ho.noAnswer, ho.siteVisitsPlanned,
+              ho.clientCalls, ho.convertedToEntry, ho.pendingEntry, ho.conversionPct,
+              ho.totalEntries, ho.willing, ho.notWilling, ho.followUps,
+              ho.noAnswer, ho.siteVisitsPlanned,
             ],
           },
         ],
       },
       {
-        heading: '2. Employee-wise Entries Overview',
+        heading: '2. Employee-wise Call-to-Entry & Entries Overview',
         columns: [
-          { label: '#', width: 28, align: 'center' },
-          { label: 'Employee Name', width: 150, align: 'left' },
-          { label: 'Team', width: 130, align: 'left' },
-          { label: 'Entries', width: 62, align: 'center' },
-          { label: 'Calls', width: 62, align: 'center' },
-          { label: 'Willing', width: 68, align: 'center' },
-          { label: 'Not Willing', width: 76, align: 'center' },
-          { label: 'Follow-ups', width: 74, align: 'center' },
-          { label: 'No Answer', width: 72, align: 'center' },
-          { label: 'Site Visits', width: 72, align: 'center' },
+          { label: '#', width: 26, align: 'center' },
+          { label: 'Employee Name', width: 140, align: 'left' },
+          { label: 'Client Calls', width: 68, align: 'center' },
+          { label: 'Converted', width: 66, align: 'center' },
+          { label: 'Pending', width: 62, align: 'center' },
+          { label: 'Conv %', width: 54, align: 'center' },
+          { label: 'Entries', width: 58, align: 'center' },
+          { label: 'Willing', width: 62, align: 'center' },
+          { label: 'Not Willing', width: 70, align: 'center' },
+          { label: 'Follow-ups', width: 66, align: 'center' },
+          { label: 'No Answer', width: 62, align: 'center' },
+          { label: 'Site Visits', width: 60, align: 'center' },
         ],
         rows: [
           ...report.historyByEmployee.map((e, i) => ({
             cells: [
-              i + 1, e.staffName, e.teamName, e.entries, e.callsLogged,
-              e.willing, e.notWilling, e.followUps, e.noAnswer, e.siteVisitsPlanned,
+              i + 1, e.staffName, e.clientCalls, e.convertedToEntry, e.pendingEntry,
+              e.conversionPct, e.entries, e.willing, e.notWilling, e.followUps,
+              e.noAnswer, e.siteVisitsPlanned,
             ],
           })),
           {
             shade: true,
             bold: true,
             cells: [
-              '', 'Total', '',
-              ho.totalEntries, ho.totalCallsLogged, ho.willing,
-              ho.notWilling, ho.followUps, ho.noAnswer, ho.siteVisitsPlanned,
+              '', 'Total', ho.clientCalls, ho.convertedToEntry, ho.pendingEntry,
+              ho.conversionPct, ho.totalEntries, ho.willing, ho.notWilling,
+              ho.followUps, ho.noAnswer, ho.siteVisitsPlanned,
             ],
           },
         ],
