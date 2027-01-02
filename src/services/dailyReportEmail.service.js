@@ -364,38 +364,30 @@ async function collectDailyReportData(dateYmd = todayIstYmd()) {
 
   const historyOverview = {
     clientCalls: overallTotals.clientCalls,
-    convertedToEntry: overallTotals.convertedToEntry,
-    pendingEntry: overallTotals.pendingEntry,
-    conversionPct: convPct,
     totalEntries: workReportRows.length,
-    totalCallsLogged: 0,
+    newCalls: 0,
+    followUps: 0,
+    incoming: 0,
     willing: 0,
     notWilling: 0,
-    followUps: 0,
     noAnswer: 0,
-    siteVisitsPlanned: 0,
-    pipelineValue: 0,
   };
 
   const empCallsById = new Map(employeeRows.map((r) => [String(r.id), r]));
   const historyByEmpMap = new Map();
   for (const r of employeeRows) {
     if (r.clientCalls > 0) {
-      const pct = `${Math.round((r.convertedToEntry / r.clientCalls) * 100)}%`;
       historyByEmpMap.set(String(r.id), {
         staffName: r.name,
         teamName: r.teamName || 'Unassigned',
         clientCalls: r.clientCalls,
-        convertedToEntry: r.convertedToEntry,
-        pendingEntry: r.pendingEntry,
-        conversionPct: pct,
         entries: 0,
-        callsLogged: 0,
+        newCalls: 0,
+        followUps: 0,
+        incoming: 0,
         willing: 0,
         notWilling: 0,
-        followUps: 0,
         noAnswer: 0,
-        siteVisitsPlanned: 0,
       });
     }
   }
@@ -404,55 +396,46 @@ async function collectDailyReportData(dateYmd = todayIstYmd()) {
     const eid = String(wr.employeeId || wr.staffName);
     if (!historyByEmpMap.has(eid)) {
       const cr = empCallsById.get(eid);
-      const cc = cr ? cr.clientCalls : 0;
-      const cv = cr ? cr.convertedToEntry : 0;
-      const pe = cr ? cr.pendingEntry : 0;
       historyByEmpMap.set(eid, {
         staffName: wr.staffName || 'Staff',
         teamName: wr.teamName || 'Unassigned',
-        clientCalls: cc,
-        convertedToEntry: cv,
-        pendingEntry: pe,
-        conversionPct: cc > 0 ? `${Math.round((cv / cc) * 100)}%` : '0%',
+        clientCalls: cr ? cr.clientCalls : 0,
         entries: 0,
-        callsLogged: 0,
+        newCalls: 0,
+        followUps: 0,
+        incoming: 0,
         willing: 0,
         notWilling: 0,
-        followUps: 0,
         noAnswer: 0,
-        siteVisitsPlanned: 0,
       });
     }
     const emp = historyByEmpMap.get(eid);
-    const cCount = Number(wr.calls) || 1;
+    const cType = String(wr.callType || '').trim();
     const status = String(wr.callStatus || '').trim();
-    const sv = String(wr.siteVisit || '').trim();
 
-    historyOverview.totalCallsLogged += cCount;
     emp.entries += 1;
-    emp.callsLogged += cCount;
+
+    if (cType.toLowerCase() === 'incoming') {
+      historyOverview.incoming += 1;
+      emp.incoming += 1;
+    } else if (followUpStatuses.has(status) || cType.toLowerCase().includes('follow')) {
+      historyOverview.followUps += 1;
+      emp.followUps += 1;
+    } else {
+      historyOverview.newCalls += 1;
+      emp.newCalls += 1;
+    }
 
     if (status === 'Connected - Willing') {
       historyOverview.willing += 1;
       emp.willing += 1;
-      if (wr.budget) {
-        const b = parseFloat(String(wr.budget).replace(/[^0-9.]/g, ''));
-        if (!Number.isNaN(b) && b > 0) historyOverview.pipelineValue += b;
-      }
     } else if (status === 'Connected - Not Willing') {
       historyOverview.notWilling += 1;
       emp.notWilling += 1;
-    } else if (followUpStatuses.has(status) || wr.followUpDate) {
-      historyOverview.followUps += 1;
-      emp.followUps += 1;
     }
     if (noAnswerStatuses.has(status)) {
       historyOverview.noAnswer += 1;
       emp.noAnswer += 1;
-    }
-    if (sv && sv !== 'Not Planned') {
-      historyOverview.siteVisitsPlanned += 1;
-      emp.siteVisitsPlanned += 1;
     }
   }
 
@@ -879,11 +862,11 @@ function buildDailyReportHtml(report) {
       <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin-bottom:12px;">
         <tr>
           ${kpiCard('Total Calls', ot.total, `Client: ${ot.clientCalls} | Office: ${ot.officeCalls}`)}
-          ${kpiCard('Call-to-Entry (No Office)', `${ho.convertedToEntry} / ${ho.clientCalls}`, `Converted: ${ho.conversionPct} | Pending: ${ho.pendingEntry}`)}
+          ${kpiCard('Entries Overview', ho.totalEntries, `New: ${ho.newCalls} | Follow-ups: ${ho.followUps} | In: ${ho.incoming}`)}
         </tr>
         <tr>
           ${kpiCard('Total Talk Time', formatHms(ot.talkSec), `>30s Calls: ${ot.over30} | >30s No Entry: ${ot.over30NoEntry}`)}
-          ${kpiCard('Missed Reconnects', `${ot.successful} / ${ot.successful + ot.pending}`, `Pending: ${ot.pending} | Site Visits: ${ho.siteVisitsPlanned}`)}
+          ${kpiCard('Client Response', `Willing: ${ho.willing}`, `Not Willing: ${ho.notWilling} | No Answer: ${ho.noAnswer}`)}
         </tr>
       </table>
 
@@ -899,25 +882,24 @@ function buildDailyReportHtml(report) {
         </table>
       </div>
 
-      <h2 style="font-size:14px;color:#0A4871;margin:16px 0 6px;">2. Call-to-Entry &amp; Entries Overview (Without Office Calls)</h2>
+      <h2 style="font-size:14px;color:#0A4871;margin:16px 0 6px;">2. Entries Overview (Without Office Calls)</h2>
       <div style="overflow-x:auto;-webkit-overflow-scrolling:touch;">
         <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;font-size:11.5px;">
           <thead>
             <tr>
-              ${th('Client Calls')}${th('Converted')}${th('Pending')}${th('Conv %')}${th('Entries')}${th('Willing')}${th('Not Willing')}${th('Follow-ups')}${th('Site Visits')}
+              ${th('Client Calls')}${th('Entries')}${th('New')}${th('Follow-ups')}${th('Incoming')}${th('Willing')}${th('Not Willing')}${th('No Answer')}
             </tr>
           </thead>
           <tbody>
             <tr style="background:#e2e8f0;font-weight:700;">
               <td style="padding:7px 4px;border:1px solid #cbd5e1;text-align:center;">${ho.clientCalls}</td>
-              <td style="padding:7px 4px;border:1px solid #cbd5e1;text-align:center;">${ho.convertedToEntry}</td>
-              <td style="padding:7px 4px;border:1px solid #cbd5e1;text-align:center;">${ho.pendingEntry}</td>
-              <td style="padding:7px 4px;border:1px solid #cbd5e1;text-align:center;">${escapeHtml(ho.conversionPct)}</td>
               <td style="padding:7px 4px;border:1px solid #cbd5e1;text-align:center;">${ho.totalEntries}</td>
+              <td style="padding:7px 4px;border:1px solid #cbd5e1;text-align:center;">${ho.newCalls}</td>
+              <td style="padding:7px 4px;border:1px solid #cbd5e1;text-align:center;">${ho.followUps}</td>
+              <td style="padding:7px 4px;border:1px solid #cbd5e1;text-align:center;">${ho.incoming}</td>
               <td style="padding:7px 4px;border:1px solid #cbd5e1;text-align:center;">${ho.willing}</td>
               <td style="padding:7px 4px;border:1px solid #cbd5e1;text-align:center;">${ho.notWilling}</td>
-              <td style="padding:7px 4px;border:1px solid #cbd5e1;text-align:center;">${ho.followUps}</td>
-              <td style="padding:7px 4px;border:1px solid #cbd5e1;text-align:center;">${ho.siteVisitsPlanned}</td>
+              <td style="padding:7px 4px;border:1px solid #cbd5e1;text-align:center;">${ho.noAnswer}</td>
             </tr>
           </tbody>
         </table>
@@ -927,7 +909,7 @@ function buildDailyReportHtml(report) {
         <strong>Attached 3 PDFs:</strong><br>
         1. Total &amp; Teamwise Totals PDF<br>
         2. Teamwise Employee Breakdown PDF<br>
-        3. Call-to-Entry &amp; Entries Overview PDF
+        3. Entries Overview PDF
       </p>
     </div>
   </div>
@@ -1273,67 +1255,60 @@ function buildTeamwisePdfBuffer(report) {
 function buildOverallOverviewPdfBuffer(report) {
   const ho = report.historyOverview;
   return buildPdfDocument({
-    title: "LENA PROMOTERS - CALL-TO-ENTRY & ENTRIES OVERVIEW",
-    subtitle: 'Client Calls (Without Office Calls) Converted to CRM Entries',
+    title: "LENA PROMOTERS - ENTRIES OVERVIEW REPORT",
+    subtitle: 'Daily Entries Overview (Client Calls Without Office Calls)',
     metaLine: `Date: ${report.dateYmd}  |  Generated: ${report.generatedAt} IST`,
     sections: [
       {
-        heading: '1. Overall Call-to-Entry Conversion & Entries Summary (Without Office Calls)',
+        heading: '1. Overall Summary',
         columns: [
-          { label: 'Client Calls', width: 78, align: 'center' },
-          { label: 'Converted Entry', width: 84, align: 'center' },
-          { label: 'Pending Entry', width: 80, align: 'center' },
-          { label: 'Conv %', width: 62, align: 'center' },
-          { label: 'CRM Entries', width: 76, align: 'center' },
-          { label: 'Willing', width: 76, align: 'center' },
-          { label: 'Not Willing', width: 82, align: 'center' },
-          { label: 'Follow-ups', width: 82, align: 'center' },
-          { label: 'No Answer', width: 82, align: 'center' },
-          { label: 'Site Visits', width: 92, align: 'center' },
+          { label: 'Client Calls', width: 99, align: 'center' },
+          { label: 'Entries', width: 99, align: 'center' },
+          { label: 'New', width: 99, align: 'center' },
+          { label: 'Follow-ups', width: 99, align: 'center' },
+          { label: 'Incoming', width: 99, align: 'center' },
+          { label: 'Willing', width: 99, align: 'center' },
+          { label: 'Not Willing', width: 100, align: 'center' },
+          { label: 'No Answer', width: 100, align: 'center' },
         ],
         rows: [
           {
             shade: true,
             bold: true,
             cells: [
-              ho.clientCalls, ho.convertedToEntry, ho.pendingEntry, ho.conversionPct,
-              ho.totalEntries, ho.willing, ho.notWilling, ho.followUps,
-              ho.noAnswer, ho.siteVisitsPlanned,
+              ho.clientCalls, ho.totalEntries, ho.newCalls, ho.followUps,
+              ho.incoming, ho.willing, ho.notWilling, ho.noAnswer,
             ],
           },
         ],
       },
       {
-        heading: '2. Employee-wise Call-to-Entry & Entries Overview',
+        heading: '2. Employee-wise Entries Overview',
         columns: [
-          { label: '#', width: 26, align: 'center' },
-          { label: 'Employee Name', width: 140, align: 'left' },
-          { label: 'Client Calls', width: 68, align: 'center' },
-          { label: 'Converted', width: 66, align: 'center' },
-          { label: 'Pending', width: 62, align: 'center' },
-          { label: 'Conv %', width: 54, align: 'center' },
-          { label: 'Entries', width: 58, align: 'center' },
-          { label: 'Willing', width: 62, align: 'center' },
-          { label: 'Not Willing', width: 70, align: 'center' },
-          { label: 'Follow-ups', width: 66, align: 'center' },
-          { label: 'No Answer', width: 62, align: 'center' },
-          { label: 'Site Visits', width: 60, align: 'center' },
+          { label: '#', width: 28, align: 'center' },
+          { label: 'Employee Name', width: 176, align: 'left' },
+          { label: 'Client Calls', width: 74, align: 'center' },
+          { label: 'Entries', width: 70, align: 'center' },
+          { label: 'New', width: 70, align: 'center' },
+          { label: 'Follow-ups', width: 76, align: 'center' },
+          { label: 'Incoming', width: 74, align: 'center' },
+          { label: 'Willing', width: 74, align: 'center' },
+          { label: 'Not Willing', width: 78, align: 'center' },
+          { label: 'No Answer', width: 74, align: 'center' },
         ],
         rows: [
           ...report.historyByEmployee.map((e, i) => ({
             cells: [
-              i + 1, e.staffName, e.clientCalls, e.convertedToEntry, e.pendingEntry,
-              e.conversionPct, e.entries, e.willing, e.notWilling, e.followUps,
-              e.noAnswer, e.siteVisitsPlanned,
+              i + 1, e.staffName, e.clientCalls, e.entries, e.newCalls,
+              e.followUps, e.incoming, e.willing, e.notWilling, e.noAnswer,
             ],
           })),
           {
             shade: true,
             bold: true,
             cells: [
-              '', 'Total', ho.clientCalls, ho.convertedToEntry, ho.pendingEntry,
-              ho.conversionPct, ho.totalEntries, ho.willing, ho.notWilling,
-              ho.followUps, ho.noAnswer, ho.siteVisitsPlanned,
+              '', 'Total', ho.clientCalls, ho.totalEntries, ho.newCalls,
+              ho.followUps, ho.incoming, ho.willing, ho.notWilling, ho.noAnswer,
             ],
           },
         ],
@@ -1373,7 +1348,7 @@ async function sendDailyMdReportEmail({ dateYmd = todayIstYmd(), recipients = ge
       `Lena Promoters Daily Reports (${report.dateYmd})\n` +
       `Total Calls: ${report.overallTotal.total} (Client: ${report.overallTotal.clientCalls}, Office: ${report.overallTotal.officeCalls})\n` +
       `Total Talk Time: ${formatHms(report.overallTotal.talkSec)}\n` +
-      `Call History Entries: ${report.historyOverview.totalEntries} (Willing: ${report.historyOverview.willing}, Site Visits: ${report.historyOverview.siteVisitsPlanned})\n` +
+      `Entries Overview: ${report.historyOverview.totalEntries} (New: ${report.historyOverview.newCalls}, Follow-ups: ${report.historyOverview.followUps}, Incoming: ${report.historyOverview.incoming}, Willing: ${report.historyOverview.willing}, Not Willing: ${report.historyOverview.notWilling}, No Answer: ${report.historyOverview.noAnswer})\n` +
       `Attached PDFs:\n1. ${totalFile}\n2. ${teamFile}\n3. ${overallFile}`,
     html,
     attachments: [
