@@ -1196,15 +1196,41 @@ const empMetricCells = (r) => [
   r.over30NoEntry, r.zero, formatHms(r.talkSec),
 ];
 
+const TEAM_PDF_COLS = [
+  { label: 'Team', width: 200, align: 'left' },
+  { label: 'Total', width: 42, align: 'center' },
+  { label: 'Office', width: 42, align: 'center' },
+  { label: 'Client', width: 42, align: 'center' },
+  { label: 'In', width: 38, align: 'center' },
+  { label: 'Out', width: 38, align: 'center' },
+  { label: 'Missed', width: 44, align: 'center' },
+  { label: 'RC Done', width: 50, align: 'center' },
+  { label: 'RC Pend', width: 50, align: 'center' },
+  { label: 'Rej', width: 38, align: 'center' },
+  { label: '>30s', width: 42, align: 'center' },
+  { label: '>30s NE', width: 52, align: 'center' },
+  { label: '0s', width: 38, align: 'center' },
+  { label: 'Talk Time', width: 78, align: 'center' },
+];
+
 function buildTotalCallPdfBuffer(report) {
   const ot = report.overallTotal;
   return buildPdfDocument({
-    title: "LENA PROMOTERS - TOTAL CALL LOGS REPORT",
-    subtitle: 'Employee-wise Total Call Logs Summary',
+    title: "LENA PROMOTERS - TOTAL DATA & TEAMWISE RECORD",
+    subtitle: 'Team Total Summary + All Employees Call Summary',
     metaLine: `Date: ${report.dateYmd}  |  Generated: ${report.generatedAt} IST`,
     sections: [
       {
-        heading: 'Employee-wise Call Summary (Total Calls = Office + Client; other columns = Client calls only)',
+        heading: '1. Teamwise Total Record',
+        columns: TEAM_PDF_COLS,
+        rows: report.teamRowsSummary.map((t) => ({
+          shade: t.strong,
+          bold: t.strong,
+          cells: [t.label, ...empMetricCells(t)],
+        })),
+      },
+      {
+        heading: '2. Employee-wise Total Data (Total = Office + Client; other columns = Client calls only)',
         columns: EMP_PDF_COLS,
         rows: [
           ...report.employeeRows.map((r, i) => ({
@@ -1222,22 +1248,7 @@ function buildTotalCallPdfBuffer(report) {
 }
 
 function buildTeamwisePdfBuffer(report) {
-  const teamSummaryCols = [
-    { label: 'Team', width: 200, align: 'left' },
-    { label: 'Total', width: 42, align: 'center' },
-    { label: 'Office', width: 42, align: 'center' },
-    { label: 'Client', width: 42, align: 'center' },
-    { label: 'In', width: 38, align: 'center' },
-    { label: 'Out', width: 38, align: 'center' },
-    { label: 'Missed', width: 44, align: 'center' },
-    { label: 'RC Done', width: 50, align: 'center' },
-    { label: 'RC Pend', width: 50, align: 'center' },
-    { label: 'Rej', width: 38, align: 'center' },
-    { label: '>30s', width: 42, align: 'center' },
-    { label: '>30s NE', width: 52, align: 'center' },
-    { label: '0s', width: 38, align: 'center' },
-    { label: 'Talk Time', width: 78, align: 'center' },
-  ];
+  const teamSummaryCols = TEAM_PDF_COLS;
 
   const sumBucket = (rows) => {
     const keys = [
@@ -1298,12 +1309,12 @@ function buildTeamwisePdfBuffer(report) {
 function buildOverallOverviewPdfBuffer(report) {
   const ho = report.historyOverview;
   return buildPdfDocument({
-    title: "LENA PROMOTERS - OVERALL CALL HISTORY REPORT",
-    subtitle: 'All Employees Work Reports & Call History Overview',
+    title: "LENA PROMOTERS - ENTRIES OVERVIEW REPORT",
+    subtitle: 'Overview of CRM Entries Entered by Employees',
     metaLine: `Date: ${report.dateYmd}  |  Generated: ${report.generatedAt} IST`,
     sections: [
       {
-        heading: '1. Overall Call History Summary',
+        heading: '1. Overall Entries Summary',
         columns: [
           { label: 'Total Entries', width: 113, align: 'center' },
           { label: 'Calls Logged', width: 113, align: 'center' },
@@ -1325,7 +1336,7 @@ function buildOverallOverviewPdfBuffer(report) {
         ],
       },
       {
-        heading: '2. Employee-wise Call History Overview',
+        heading: '2. Employee-wise Entries Overview',
         columns: [
           { label: '#', width: 28, align: 'center' },
           { label: 'Employee Name', width: 150, align: 'left' },
@@ -1338,34 +1349,23 @@ function buildOverallOverviewPdfBuffer(report) {
           { label: 'No Answer', width: 72, align: 'center' },
           { label: 'Site Visits', width: 72, align: 'center' },
         ],
-        rows: report.historyByEmployee.map((e, i) => ({
-          cells: [
-            i + 1, e.staffName, e.teamName, e.entries, e.callsLogged,
-            e.willing, e.notWilling, e.followUps, e.noAnswer, e.siteVisitsPlanned,
-          ],
-        })),
-      },
-      {
-        heading: '3. Detailed Call History Entries',
-        columns: [
-          { label: '#', width: 26, align: 'center' },
-          { label: 'Employee', width: 90, align: 'left' },
-          { label: 'Customer', width: 96, align: 'left' },
-          { label: 'Phone', width: 78, align: 'left' },
-          { label: 'Type', width: 56, align: 'center' },
-          { label: 'Status', width: 106, align: 'left' },
-          { label: 'Project', width: 86, align: 'left' },
-          { label: 'Budget', width: 62, align: 'center' },
-          { label: 'Site Visit', width: 74, align: 'center' },
-          { label: 'Remarks', width: 120, align: 'left' },
+        rows: [
+          ...report.historyByEmployee.map((e, i) => ({
+            cells: [
+              i + 1, e.staffName, e.teamName, e.entries, e.callsLogged,
+              e.willing, e.notWilling, e.followUps, e.noAnswer, e.siteVisitsPlanned,
+            ],
+          })),
+          {
+            shade: true,
+            bold: true,
+            cells: [
+              '', 'Total', '',
+              ho.totalEntries, ho.totalCallsLogged, ho.willing,
+              ho.notWilling, ho.followUps, ho.noAnswer, ho.siteVisitsPlanned,
+            ],
+          },
         ],
-        rows: report.workReportRows.map((w, i) => ({
-          cells: [
-            i + 1, w.staffName || '', w.customerName || '', w.contactPhone || '',
-            w.callType || '', w.callStatus || '', w.project || '',
-            w.budget || '', w.siteVisit || '', w.remarks || '',
-          ],
-        })),
       },
     ],
   });
@@ -1390,9 +1390,9 @@ async function sendDailyMdReportEmail({ dateYmd = todayIstYmd(), recipients = ge
   const html = buildDailyReportHtml(report);
   const senderUser = process.env.EMAIL_USER;
 
-  const totalFile = `Lena_Total_Call_Report_${report.dateYmd}.pdf`;
-  const teamFile = `Lena_Teamwise_Report_${report.dateYmd}.pdf`;
-  const overallFile = `Lena_Overall_Report_${report.dateYmd}.pdf`;
+  const totalFile = `Lena_1_Total_And_Teamwise_Report_${report.dateYmd}.pdf`;
+  const teamFile = `Lena_2_Teamwise_Report_${report.dateYmd}.pdf`;
+  const overallFile = `Lena_3_Entries_Overview_Report_${report.dateYmd}.pdf`;
 
   const info = await transporter.sendMail({
     from: `"Lena Promoters CRM" <${senderUser}>`,
