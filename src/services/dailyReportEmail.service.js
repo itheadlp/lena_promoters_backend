@@ -49,17 +49,24 @@ function formatHms(sec) {
   return `${pad(Math.floor(t / 3600))}:${pad(Math.floor((t % 3600) / 60))}:${pad(t % 60)}`;
 }
 
+function formatDmy(ymd) {
+  const m = String(ymd || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return String(ymd || '');
+  return `${m[3]}/${m[2]}/${m[1]}`;
+}
+
 function formatIstStamp(date = new Date()) {
-  return date.toLocaleString('en-IN', {
+  const parts = new Intl.DateTimeFormat('en-GB', {
     timeZone: 'Asia/Kolkata',
-    weekday: 'long',
     day: '2-digit',
     month: '2-digit',
     year: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
     hour12: true,
-  });
+  }).formatToParts(date);
+  const get = (type) => (parts.find((p) => p.type === type) || {}).value || '';
+  return `${get('day')}/${get('month')}/${get('year')}, ${get('hour')}:${get('minute')} ${get('dayPeriod').toUpperCase()}`;
 }
 
 function shortDesignation(d, role) {
@@ -855,7 +862,7 @@ function buildDailyReportHtml(report) {
   <div style="max-width:680px;margin:0 auto;background:#ffffff;border-radius:10px;overflow:hidden;border:1px solid #e2e8f0;">
     <div style="background:#0A4871;padding:16px 18px;color:#fff;">
       <h1 style="margin:0 0 4px 0;font-size:17px;color:#FACC15;">LENA PROMOTERS - DAILY REPORT SUMMARY</h1>
-      <p style="margin:0;font-size:12px;color:#E8EEF5;">Date: <strong>${escapeHtml(report.dateYmd)}</strong> &bull; ${escapeHtml(report.generatedAt)} IST</p>
+      <p style="margin:0;font-size:12px;color:#E8EEF5;">Date: <strong>${escapeHtml(formatDmy(report.dateYmd))}</strong> &bull; ${escapeHtml(report.generatedAt)} IST</p>
     </div>
 
     <div style="padding:14px;">
@@ -1178,7 +1185,7 @@ function buildTotalCallPdfBuffer(report) {
   return buildPdfDocument({
     title: "LENA PROMOTERS - TOTAL DATA & TEAMWISE RECORD",
     subtitle: 'Totals Summary Only (Total = Office + Client; other columns = Client calls only)',
-    metaLine: `Date: ${report.dateYmd}  |  Generated: ${report.generatedAt} IST`,
+    metaLine: `Date: ${formatDmy(report.dateYmd)}  |  Generated: ${report.generatedAt} IST`,
     sections: [
       {
         heading: 'Teamwise & Overall Totals Summary',
@@ -1247,7 +1254,7 @@ function buildTeamwisePdfBuffer(report) {
   return buildPdfDocument({
     title: "LENA PROMOTERS - TEAMWISE CALL LOGS REPORT",
     subtitle: 'Team Totals & Team-wise Employee Breakdown',
-    metaLine: `Date: ${report.dateYmd}  |  Generated: ${report.generatedAt} IST`,
+    metaLine: `Date: ${formatDmy(report.dateYmd)}  |  Generated: ${report.generatedAt} IST`,
     sections,
   });
 }
@@ -1257,7 +1264,7 @@ function buildOverallOverviewPdfBuffer(report) {
   return buildPdfDocument({
     title: "LENA PROMOTERS - ENTRIES OVERVIEW REPORT",
     subtitle: 'Daily Entries Overview (Client Calls Without Office Calls)',
-    metaLine: `Date: ${report.dateYmd}  |  Generated: ${report.generatedAt} IST`,
+    metaLine: `Date: ${formatDmy(report.dateYmd)}  |  Generated: ${report.generatedAt} IST`,
     sections: [
       {
         heading: '1. Overall Summary',
@@ -1336,16 +1343,18 @@ async function sendDailyMdReportEmail({ dateYmd = todayIstYmd(), recipients = ge
   const html = buildDailyReportHtml(report);
   const senderUser = process.env.EMAIL_USER;
 
-  const totalFile = `Lena_1_Total_And_Teamwise_Report_${report.dateYmd}.pdf`;
-  const teamFile = `Lena_2_Teamwise_Report_${report.dateYmd}.pdf`;
-  const overallFile = `Lena_3_Entries_Overview_Report_${report.dateYmd}.pdf`;
+  const dateDmy = formatDmy(report.dateYmd);
+  const dateFile = dateDmy.replace(/\//g, '-');
+  const totalFile = `Lena_1_Total_And_Teamwise_Report_${dateFile}.pdf`;
+  const teamFile = `Lena_2_Teamwise_Report_${dateFile}.pdf`;
+  const overallFile = `Lena_3_Entries_Overview_Report_${dateFile}.pdf`;
 
   const info = await transporter.sendMail({
     from: `"Lena Promoters CRM" <${senderUser}>`,
     to: recipients.join(', '),
-    subject: `Lena Daily Call Logs & Overview Reports (PDF) - ${report.dateYmd}`,
+    subject: `Lena Daily Call Logs & Overview Reports (PDF) - ${dateDmy}`,
     text:
-      `Lena Promoters Daily Reports (${report.dateYmd})\n` +
+      `Lena Promoters Daily Reports (${dateDmy})\n` +
       `Total Calls: ${report.overallTotal.total} (Client: ${report.overallTotal.clientCalls}, Office: ${report.overallTotal.officeCalls})\n` +
       `Total Talk Time: ${formatHms(report.overallTotal.talkSec)}\n` +
       `Entries Overview: ${report.historyOverview.totalEntries} (New: ${report.historyOverview.newCalls}, Follow-ups: ${report.historyOverview.followUps}, Incoming: ${report.historyOverview.incoming}, Willing: ${report.historyOverview.willing}, Not Willing: ${report.historyOverview.notWilling}, No Answer: ${report.historyOverview.noAnswer})\n` +
