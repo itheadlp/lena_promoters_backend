@@ -92,7 +92,7 @@ async function ensureCallLogsTable() {
     tableEnsured = true;
     if (!backfillStarted) {
       backfillStarted = true;
-      pool.query('SELECT 1 FROM `staff_call_logs` WHERE `phone_normalized` IS NULL LIMIT 1')
+      pool.query("SELECT 1 FROM `staff_call_logs` WHERE `phone_normalized` IS NULL AND `phone_number` REGEXP '[0-9]' LIMIT 1")
         .then(([rows]) => {
           if (rows.length > 0) {
             return backfillReconnectCycles(pool).then((r) => {
@@ -236,6 +236,123 @@ async function enableTracking(req, res, next) {
 }
 
 /**
+ * Deduplicate incoming call-log tuples within a single sync batch by device_call_key,
+ * using the exact same merge semantics as the SQL ON DUPLICATE KEY UPDATE clause.
+ */
+function dedupeCallLogBatch(values) {
+  const byKey = new Map();
+  for (const v of values) {
+    const key = v[10];
+    const prev = byKey.get(key);
+    if (!prev) {
+      byKey.set(key, [...v]);
+      continue;
+    }
+    prev[2] = v[2] !== null ? v[2] : prev[2];
+    prev[3] = v[3] !== null ? v[3] : prev[3];
+    prev[5] = v[5] !== null ? v[5] : prev[5];
+    prev[6] = v[6] ? v[6] : prev[6];
+    prev[8] = Math.max(Number(prev[8] || 0), Number(v[8] || 0));
+  }
+  return [...byKey.values()];
+}
+
+/**
+ * Partition a deduplicated sync batch against existing DB rows so unchanged rows
+ * are skipped completely, metadata-only changes update the row without rebuilding
+ * reconnect cycles, and phone/duration/new changes rebuild only affected pairs.
+ */
+function planCallLogSyncBatch(dedupedValues, existingRows) {
+  const existingMap = new Map((existingRows || []).map((r) => [r.device_call_key, r]));
+  const valuesToWrite = [];
+  const newlyInsertedValues = [];
+  const existingValuesToWrite = [];
+  const newlyInsertedLogs = [];
+  const touchedPairs = [];
+  const clearCycleRowIds = [];
+  const seenPairKeys = new Set();
+
+  const addTouchedPair = (sid, pNorm, cType) => {
+    if (!pNorm) return;
+    if (cType !== 'MISSED' && cType !== 'OUTGOING' && cType !== 'INCOMING') return;
+    const pk = `${sid}|${pNorm}`;
+    if (!seenPairKeys.has(pk)) {
+      seenPairKeys.add(pk);
+      touchedPairs.push({ staffId: sid, phoneNormalized: pNorm });
+    }
+  };
+
+  for (const v of dedupedValues) {
+    const existing = existingMap.get(v[10]);
+    if (!existing) {
+      valuesToWrite.push(v);
+      newlyInsertedValues.push(v);
+      newlyInsertedLogs.push({
+        phoneNumber: v[4],
+        phoneNormalized: v[5],
+        callType: v[7],
+        durationSeconds: v[8],
+        callTimestamp: v[9],
+      });
+      addTouchedPair(v[0], v[5], v[7]);
+      continue;
+    }
+
+    const oldPhone = existing.phone_normalized != null ? String(existing.phone_normalized) : null;
+    const newPhone = v[5] != null ? String(v[5]) : null;
+    const nextPhone = newPhone !== null ? newPhone : oldPhone;
+
+    const oldContact = existing.contact_name != null ? String(existing.contact_name) : null;
+    const newContact = v[6] ? String(v[6]) : null;
+    const nextContact = newContact !== null ? newContact : oldContact;
+
+    const oldDuration = Number(existing.duration_seconds || 0);
+    const newDuration = Number(v[8] || 0);
+    const nextDuration = Math.max(oldDuration, newDuration);
+
+    const oldStaffName = existing.staff_name != null ? String(existing.staff_name) : null;
+    const newStaffName = v[2] != null ? String(v[2]) : null;
+    const nextStaffName = newStaffName !== null ? newStaffName : oldStaffName;
+
+    const oldBranch = existing.branch_location != null ? String(existing.branch_location) : null;
+    const newBranch = v[3] != null ? String(v[3]) : null;
+    const nextBranch = newBranch !== null ? newBranch : oldBranch;
+
+    const phoneChanged = nextPhone !== oldPhone;
+    const durationChanged = nextDuration !== oldDuration;
+    const metadataChanged =
+      nextContact !== oldContact ||
+      nextStaffName !== oldStaffName ||
+      nextBranch !== oldBranch;
+
+    if (!phoneChanged && !durationChanged && !metadataChanged) {
+      continue;
+    }
+
+    valuesToWrite.push(v);
+    existingValuesToWrite.push(v);
+    if (phoneChanged) {
+      addTouchedPair(v[0], oldPhone, existing.call_type || v[7]);
+      addTouchedPair(v[0], nextPhone, v[7]);
+      if (!nextPhone && existing.id != null) {
+        clearCycleRowIds.push(existing.id);
+      }
+    } else if (durationChanged) {
+      addTouchedPair(v[0], nextPhone, existing.call_type || v[7]);
+    }
+  }
+
+  return {
+    valuesToWrite,
+    newlyInsertedValues,
+    existingValuesToWrite,
+    newlyInsertedLogs,
+    touchedPairs,
+    clearCycleRowIds,
+  };
+}
+
+/**
  * POST /call-logs/sync (Authenticated Staff)
  * Strictly stores ONLY upcoming calls with callTimestamp >= call_log_tracking_since.
  */
@@ -354,66 +471,111 @@ async function syncCallLogs(req, res, next) {
       });
     }
 
-    const placeholders = values.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
-    const flatParams = values.flat();
+    const dedupedValues = dedupeCallLogBatch(values);
+    const batchKeys = dedupedValues.map((v) => v[10]);
 
-    const touchedPairs = [];
-    const seenPairKeys = new Set();
-    for (const v of values) {
-      const pNorm = v[5];
-      const cType = v[7];
-      if (pNorm && (cType === 'MISSED' || cType === 'OUTGOING' || cType === 'INCOMING')) {
-        const key = `${v[0]}|${pNorm}`;
-        if (!seenPairKeys.has(key)) {
-          seenPairKeys.add(key);
-          touchedPairs.push({ staffId: v[0], phoneNormalized: pNorm });
-        }
-      }
-    }
+    const UPSERT_SQL_TAIL = `ON DUPLICATE KEY UPDATE
+      phone_normalized = COALESCE(VALUES(phone_normalized), phone_normalized),
+      contact_name = COALESCE(NULLIF(VALUES(contact_name), ''), contact_name),
+      duration_seconds = GREATEST(duration_seconds, VALUES(duration_seconds)),
+      staff_name = COALESCE(VALUES(staff_name), staff_name),
+      branch_location = COALESCE(VALUES(branch_location), branch_location)`;
 
-    const conn = await pool.getConnection();
+    const MAX_TX_RETRIES = 3;
     let newlyInsertedLogs = [];
-    try {
-      await conn.beginTransaction();
-      const batchKeys = values.map((v) => v[10]);
-      const [existingKeyRows] = await conn.query(
-        'SELECT device_call_key FROM staff_call_logs WHERE staff_id = ? AND device_call_key IN (?)',
-        [staffId, batchKeys]
-      );
-      const existingKeySet = new Set(existingKeyRows.map((r) => r.device_call_key));
-      newlyInsertedLogs = values
-        .filter((v) => !existingKeySet.has(v[10]))
-        .map((v) => ({
-          phoneNumber: v[4],
-          phoneNormalized: v[5],
-          callType: v[7],
-          durationSeconds: v[8],
-          callTimestamp: v[9],
-        }));
+    let wroteRows = false;
 
-      await conn.query(
-        `INSERT INTO staff_call_logs
-          (staff_id, employee_id, staff_name, branch_location, phone_number, phone_normalized, contact_name, call_type, duration_seconds, call_timestamp, device_call_key)
-         VALUES ${placeholders}
-         ON DUPLICATE KEY UPDATE
-          phone_normalized = COALESCE(VALUES(phone_normalized), phone_normalized),
-          contact_name = COALESCE(NULLIF(VALUES(contact_name), ''), contact_name),
-          duration_seconds = GREATEST(duration_seconds, VALUES(duration_seconds)),
-          staff_name = COALESCE(VALUES(staff_name), staff_name),
-          branch_location = COALESCE(VALUES(branch_location), branch_location)`,
-        flatParams
-      );
-      if (touchedPairs.length > 0) {
-        await rebuildPairsInTx(conn, touchedPairs);
+    for (let attempt = 0; attempt <= MAX_TX_RETRIES; attempt++) {
+      const conn = await pool.getConnection();
+      newlyInsertedLogs = [];
+      wroteRows = false;
+      try {
+        await conn.beginTransaction();
+        const [existingRows] = await conn.query(
+          `SELECT id, device_call_key, call_type, phone_normalized, contact_name, duration_seconds, staff_name, branch_location
+           FROM staff_call_logs
+           WHERE staff_id = ? AND device_call_key IN (?)`,
+          [staffId, batchKeys]
+        );
+
+        const plan = planCallLogSyncBatch(dedupedValues, existingRows);
+
+        if (plan.existingValuesToWrite.length > 0) {
+          wroteRows = true;
+          const placeholders = plan.existingValuesToWrite.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
+          await conn.query(
+            `INSERT INTO staff_call_logs
+              (staff_id, employee_id, staff_name, branch_location, phone_number, phone_normalized, contact_name, call_type, duration_seconds, call_timestamp, device_call_key)
+             VALUES ${placeholders}
+             ${UPSERT_SQL_TAIL}`,
+            plan.existingValuesToWrite.flat()
+          );
+        }
+
+        if (plan.newlyInsertedValues.length > 0) {
+          wroteRows = true;
+          const newPlaceholders = plan.newlyInsertedValues.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
+          await conn.query('SAVEPOINT before_new_insert');
+          try {
+            await conn.query(
+              `INSERT INTO staff_call_logs
+                (staff_id, employee_id, staff_name, branch_location, phone_number, phone_normalized, contact_name, call_type, duration_seconds, call_timestamp, device_call_key)
+               VALUES ${newPlaceholders}`,
+              plan.newlyInsertedValues.flat()
+            );
+            await conn.query('RELEASE SAVEPOINT before_new_insert');
+            newlyInsertedLogs = plan.newlyInsertedLogs;
+          } catch (dupErr) {
+            if (dupErr.code !== 'ER_DUP_ENTRY') {
+              throw dupErr;
+            }
+            await conn.query('ROLLBACK TO SAVEPOINT before_new_insert');
+            await conn.query('RELEASE SAVEPOINT before_new_insert');
+            for (let i = 0; i < plan.newlyInsertedValues.length; i++) {
+              const v = plan.newlyInsertedValues[i];
+              const [res] = await conn.query(
+                `INSERT INTO staff_call_logs
+                  (staff_id, employee_id, staff_name, branch_location, phone_number, phone_normalized, contact_name, call_type, duration_seconds, call_timestamp, device_call_key)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ${UPSERT_SQL_TAIL}`,
+                v
+              );
+              // affectedRows === 1 strictly means THIS transaction inserted the row (2 or 0 means concurrent upsert)
+              if (res && res.affectedRows === 1) {
+                newlyInsertedLogs.push(plan.newlyInsertedLogs[i]);
+              }
+            }
+          }
+        }
+
+        if (plan.clearCycleRowIds.length > 0) {
+          await conn.query(
+            'UPDATE staff_call_logs SET reconnect_cycle_id = NULL WHERE id IN (?)',
+            [plan.clearCycleRowIds]
+          );
+        }
+
+        if (plan.touchedPairs.length > 0) {
+          await rebuildPairsInTx(conn, plan.touchedPairs);
+        }
+        await conn.commit();
+        break;
+      } catch (txErr) {
+        try { await conn.rollback(); } catch (_) {}
+        const isDeadlock = txErr && (txErr.code === 'ER_LOCK_DEADLOCK' || txErr.errno === 1213);
+        if (isDeadlock && attempt < MAX_TX_RETRIES) {
+          const jitterMs = 25 + Math.floor(Math.random() * 75);
+          await new Promise((r) => setTimeout(r, jitterMs));
+          continue;
+        }
+        throw txErr;
+      } finally {
+        conn.release();
       }
-      await conn.commit();
-    } catch (txErr) {
-      await conn.rollback();
-      throw txErr;
-    } finally {
-      conn.release();
     }
-    empSummaryCache.clear();
+    if (wroteRows) {
+      empSummaryCache.clear();
+    }
 
     // Trigger automated AskEva welcome template only for genuinely new call logs (guarded by ASKEVA_AUTO_ENABLED=true)
     if (newlyInsertedLogs.length > 0) {
@@ -1283,4 +1445,6 @@ module.exports = {
   getReconnectCycles,
   markCallLogLogged,
   clearOldCallLogs,
+  dedupeCallLogBatch,
+  planCallLogSyncBatch,
 };
