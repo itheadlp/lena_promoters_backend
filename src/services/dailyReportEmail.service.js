@@ -918,6 +918,10 @@ function buildDailyReportHtml(report) {
         2. Teamwise Employee Breakdown PDF<br>
         3. Entries Overview PDF
       </p>
+      <p style="font-size:12.5px;color:#0f172a;margin:16px 0 0 0;line-height:1.5;">
+        Regards,<br>
+        <strong>Jenifer Nisha R (IT Head)</strong>
+      </p>
     </div>
   </div>
 </body>
@@ -1358,7 +1362,8 @@ async function sendDailyMdReportEmail({ dateYmd = todayIstYmd(), recipients = ge
       `Total Calls: ${report.overallTotal.total} (Client: ${report.overallTotal.clientCalls}, Office: ${report.overallTotal.officeCalls})\n` +
       `Total Talk Time: ${formatHms(report.overallTotal.talkSec)}\n` +
       `Entries Overview: ${report.historyOverview.totalEntries} (New: ${report.historyOverview.newCalls}, Follow-ups: ${report.historyOverview.followUps}, Incoming: ${report.historyOverview.incoming}, Willing: ${report.historyOverview.willing}, Not Willing: ${report.historyOverview.notWilling}, No Answer: ${report.historyOverview.noAnswer})\n` +
-      `Attached PDFs:\n1. ${totalFile}\n2. ${teamFile}\n3. ${overallFile}`,
+      `Attached PDFs:\n1. ${totalFile}\n2. ${teamFile}\n3. ${overallFile}\n\n` +
+      `Regards,\nJenifer Nisha R (IT Head)`,
     html,
     attachments: [
       {
@@ -1393,10 +1398,33 @@ async function sendDailyMdReportEmail({ dateYmd = todayIstYmd(), recipients = ge
   };
 }
 
-let lastSentDate = null;
+function yesterdayIstYmd() {
+  const today = todayIstYmd();
+  const baseMs = Date.parse(`${today}T00:00:00+05:30`);
+  return new Date(baseMs - 86400000).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+}
+
+let lastSentSlot = null;
 
 function initDailyReportEmailScheduler() {
   if (cron) {
+    // 09:00 AM IST -> previous day's completed report
+    cron.schedule(
+      '0 9 * * *',
+      async () => {
+        const yday = yesterdayIstYmd();
+        console.log(`⏰ [Daily MD Report Scheduler] Triggering 09:00 AM IST report for ${yday}...`);
+        try {
+          await sendDailyMdReportEmail({ dateYmd: yday });
+          lastSentSlot = `${todayIstYmd()}-09`;
+        } catch (err) {
+          console.error('❌ [Daily MD Report Scheduler] 09:00 AM failed:', err.message);
+        }
+      },
+      { timezone: 'Asia/Kolkata' }
+    );
+
+    // 09:00 PM IST -> today's report
     cron.schedule(
       '0 21 * * *',
       async () => {
@@ -1404,29 +1432,31 @@ function initDailyReportEmailScheduler() {
         console.log(`⏰ [Daily MD Report Scheduler] Triggering 09:00 PM IST report for ${today}...`);
         try {
           await sendDailyMdReportEmail({ dateYmd: today });
-          lastSentDate = today;
+          lastSentSlot = `${today}-21`;
         } catch (err) {
-          console.error('❌ [Daily MD Report Scheduler] Failed:', err.message);
+          console.error('❌ [Daily MD Report Scheduler] 09:00 PM failed:', err.message);
         }
       },
       { timezone: 'Asia/Kolkata' }
     );
-    console.log('📊 [Daily MD Report Scheduler] Active at 09:00 PM IST (21:00 Asia/Kolkata)');
+    console.log('📊 [Daily MD Report Scheduler] Active at 09:00 AM & 09:00 PM IST (Asia/Kolkata)');
   } else {
     setInterval(async () => {
       const now = new Date();
       const istHours = (now.getUTCHours() + 5 + Math.floor((now.getUTCMinutes() + 30) / 60)) % 24;
       const today = todayIstYmd();
-      if (istHours === 21 && lastSentDate !== today) {
-        lastSentDate = today;
+      const slot = `${today}-${istHours}`;
+      if ((istHours === 9 || istHours === 21) && lastSentSlot !== slot) {
+        lastSentSlot = slot;
+        const targetDate = istHours === 9 ? yesterdayIstYmd() : today;
         try {
-          await sendDailyMdReportEmail({ dateYmd: today });
+          await sendDailyMdReportEmail({ dateYmd: targetDate });
         } catch (err) {
           console.error('❌ [Daily MD Report Scheduler] Fallback failed:', err.message);
         }
       }
     }, 15 * 60 * 1000);
-    console.log('📊 [Daily MD Report Scheduler] Active at 09:00 PM IST (timer fallback)');
+    console.log('📊 [Daily MD Report Scheduler] Active at 09:00 AM & 09:00 PM IST (timer fallback)');
   }
 }
 
