@@ -9,6 +9,7 @@ const routes = require('./src/routes');
 const errorHandler = require('./src/middlewares/errorHandler');
 const { initializeDatabase } = require('./src/config/db');
 const { initGreetingsScheduler } = require('./src/services/greetings.service');
+const { initDailyReportEmailScheduler } = require('./src/services/dailyReportEmail.service');
 const { attachChatWebSocket } = require('./src/services/chatWs.service');
 const { initChatMediaCleanupScheduler } = require('./src/controllers/chat.controller');
 const { initWebPushCron } = require('./src/services/webPush.service');
@@ -80,6 +81,9 @@ const server = app.listen(PORT, async () => {
 
   // Initialize Daily Automated Greetings Scheduler (08:00 AM IST)
   initGreetingsScheduler();
+
+  // Initialize Daily Automated MD Report Email Scheduler (09:00 PM IST)
+  initDailyReportEmailScheduler();
 
   // Initialize Chat Media 7-Day Auto-Cleanup Scheduler
   initChatMediaCleanupScheduler();
